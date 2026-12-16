@@ -26,7 +26,7 @@ class FakeClient:
         rows=[{'chunk_id':c['chunk_id'],'topics':[{'topic':'interest_and_fees',
               'groups':[{'evidence_item_ids':[c['items'][0]['item_id']],
                          'context_item_ids':[]}]}]} for c in evidence['chunks']]
-        return LlmResponse(json.dumps({'classifications':rows}),kwargs['model'],'responses',{},0.1,{'kind':'unknown'})
+        return LlmResponse(json.dumps({'classifications':rows}),kwargs['model'],kwargs['api_style'],{},0.1,{'kind':'unknown'})
 
 
 def test_reflection_resume_and_override(tmp_path):
@@ -36,13 +36,20 @@ def test_reflection_resume_and_override(tmp_path):
     assert result.classifications_json_path.is_file()
     assert result.classifications_json_path.name == 'document.topic-passages.json'
     assert json.loads(result.classifications_json_path.read_text())['schema_version'] == 2
-    assert client.calls[0][1]['reasoning_effort']=='high'
-    assert client.calls[0][1]['model']=='gpt-5.6-luna'
+    assert client.calls[0][1]['reasoning_effort']=='medium'
+    assert client.calls[0][1]['model']=='deepseek-v4-flash'
+    assert client.calls[0][1]['api_style']=='chat_completions'
     assert 'proposed_topics' not in client.calls[0][0]['chunks'][0]
     reflect_topics(chunks, client=client, trace_root=tmp_path/'runs')
     assert len(client.calls)==1
     reflect_topics(chunks, client=client, reasoning_effort='low', trace_root=tmp_path/'runs')
     assert len(client.calls)==2
+    reflect_topics(chunks, client=client, model='gpt-5.6-luna',
+                   reasoning_effort='high', trace_root=tmp_path/'runs')
+    assert len(client.calls)==3
+    assert client.calls[-1][1]['model']=='gpt-5.6-luna'
+    assert client.calls[-1][1]['reasoning_effort']=='high'
+    assert client.calls[-1][1]['api_style']=='responses'
 
 
 def test_reflection_supplies_shared_topic_definitions(tmp_path):
@@ -368,7 +375,7 @@ def test_each_parallel_batch_has_its_own_two_attempts(tmp_path):
             attempts[key] = attempts.get(key, 0)+1
             if attempts[key]==1:
                 barrier.wait(timeout=5)
-                return LlmResponse('{"classifications":[]}',kwargs['model'], 'responses', {}, 0, {'kind':'unknown'})
+                return LlmResponse('{"classifications":[]}',kwargs['model'], kwargs['api_style'], {}, 0, {'kind':'unknown'})
             return super().complete(system, evidence, **kwargs)
 
     reflect_topics(chunks, client=RetryEach(), max_chunks=1,

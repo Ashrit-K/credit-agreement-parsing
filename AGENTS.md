@@ -77,7 +77,7 @@ For A10:
 - Treat broken references, malformed heading levels, and cycles as errors rather than warnings.
 
 B1, B2 and B3 are implemented. `reflect_topics(chunks, *, ...)` performs
-B2 LLM passage classification directly from B1 source chunks: Luna/high by default,
+B2 LLM passage classification directly from B1 source chunks: DeepSeek V4 Flash/medium by default,
 up to five chunks/24,000 evidence characters per batch, verified item citations,
 bounded retries and hash/settings-keyed validated checkpoints. Current APIs remove
 `classify_chunks`, `TopicSignalsArtifact`, phrase rules, signals inputs and `use_b2`.
@@ -130,7 +130,11 @@ evidence with separate expandable context, full chunks and heading/page metadata
 Do not add another classification layer without approval.
 
 The shared paragraph/table source-item resolver is deferred in the backlog.
-Core tables use B1 joined content; missing selected neighboring-table text is
+The narrow B2/B3 neighbor-table handoff is implemented through optional
+`conversion=`: validate source/canonical hashes and use B1's native table renderer
+for missing neighbor text only. B3 binds the same canonical input and packet hash;
+runner wires both and exposes `classification_max_concurrency=5` by default.
+Core tables use B1 joined content; absent/mismatched selected table context remains
 an explicit pre-call input error. Do not silently discard it or expand into an
 unapproved whole-neighbor-chunk fallback. B1 and canonical Stage A stay unchanged.
 
@@ -196,6 +200,17 @@ new specialists and unbounded evidence broadening remain later work.
 
 ## Build Tracking
 
+Whole-pipeline execution controls: `run_pipeline(..., reuse_cache=True)` is the
+default; `reuse_cache=False` isolates the complete A/B/D chain under a new
+`tmp/executions/execution-*/` tree, preserving old caches/checkpoints/results.
+The workbench exposes the same boolean. D extraction is not cached/replayed.
+Every top-level trace invocation has a fresh `execution_id`, inherited by
+nested stages and copied concurrent contexts. Events and debug `_trace` carry
+it; analytics correlates failures by execution/span/attempt and adds
+`by_execution_id`. Latest-execution stage/batch projections do not erase history.
+Legacy traces lacking the ID remain readable. Do not identify executions by
+`run_id` alone or make paid calls merely to test these controls.
+
 The saved-run HTML reviewer (`review.py` / `review.html`) is read-only and
 separate from pipeline execution. Use actual logged A/B1–B3/C inputs, outputs
 and events; join item IDs to original text/pages/table cells/heading context.
@@ -243,5 +258,16 @@ require current taxonomy and revision checks. Never reset human review data
 when changing the taxonomy. Back up and verify existing records first.
 
 ## Project Note
+
+The eight-source end-to-end evaluation is recorded in
+`docs/evaluations/2026-10-06-golden-end-to-end.md`. Original default attempts
+failed on table context, then the documented DeepSeek Chat route returned 404.
+An explicitly announced Luna medium/high Responses variant completed 1/8;
+011 matched 14 provisional facts, while 83 facts remain unassessed after failures.
+229 working-variant requests cost an estimated $0.632514; diagnostic/route-failed
+attempts are separate with unknown-cost caveats. All 261 document request bodies
+passed independent source-only reconstruction. This does not change production
+model defaults or establish overall extraction accuracy. Preserve 192 validated
+checkpoints; new JSON-output/scope changes require their own controlled evaluation.
 
 Maintain project context in the Obsidian note: [Credit Agreement Parser](file:///Users/ashrit/Library/Mobile%20Documents/iCloud~md~obsidian/Documents/Obsidian_ashrit/Projects/Credit%20Agreement%20Parser.md).

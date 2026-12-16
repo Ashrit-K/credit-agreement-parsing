@@ -25,8 +25,7 @@ component IDs match the authoritative diagram in
 | A10 | Implemented | Build versioned hierarchy sidecar mapping | Transform unchanged canonical Docling JSON into a schema-versioned mapping keyed by canonical item IDs, with generic heading paths, page provenance, and the four frozen warning codes. Preserve source content and reading order; treat broken references and cycles as errors. | A5 and A9 canonical output | [A10 hierarchy-sidecar plan](superpowers/plans/2026-09-29-a10-hierarchy-sidecar.md), Task 2 |
 | A11 | Implemented | Persist sidecar and finalize Stage A artifact | Call A10 by default after canonical serialization; retain explicit opt-out. Finalize the manifest after all mode-required artifacts exist, return a nullable hierarchy path, and validate mode-aware caches. | A9; optional A10 | [A10 hierarchy-sidecar plan](superpowers/plans/2026-09-29-a10-hierarchy-sidecar.md), Tasks 3-4 |
 | B1 | Implemented | Build page-first provenance-preserving chunks | Consume the completed Stage A canonical JSON and optional hierarchy sidecar through a pure chunk builder plus persistence wrapper. Write mode-isolated chunks under `tmp/stage_b/<source-sha256>/`; use page boundaries for paged documents and a 12,000-character reading-order fallback for page-less documents; keep canonical leaves, tables, and explicit Docling lists atomic; preserve item IDs, source wording, hierarchy context, and deterministic neighbor links without overlap or invented provenance. | A11 completed Stage A artifact | [B1 page-first chunking plan](superpowers/plans/2026-09-30-b1-page-first-chunking.md) |
-
-| B2 | Implemented | Batched LLM passage classification | `reflect_topics(chunks, *, ...)` consumes B1 source evidence directly; Luna/high, schema-v2 direct/context groups, bounded retries, default five concurrent batches and validated checkpoints under explicit `stage-b-v2` identity. No heuristic proposals. | B1, Stage C | [Stage B simplification](superpowers/plans/2026-10-02-stage-b-simplification.md); historical [passage plan](superpowers/plans/2026-10-01-b3-b4-passage-evidence.md) |
+| B2 | Implemented | Batched LLM passage classification | `reflect_topics(chunks, *, ...)` consumes B1 source evidence directly; DeepSeek V4 Flash/medium by default, schema-v2 direct/context groups, bounded retries, default five concurrent batches and validated checkpoints under explicit `stage-b-v2` identity. No heuristic proposals. | B1, Stage C | [Stage B simplification](superpowers/plans/2026-10-02-stage-b-simplification.md); historical [passage plan](superpowers/plans/2026-10-01-b3-b4-passage-evidence.md) |
 | B3 | Implemented | Topic map | Deterministic topic-to-passage index with verified roles/provenance and exact deduplication; historical schema-v1 remains readable; no summaries or LLM calls. | B2 | [Stage B simplification](superpowers/plans/2026-10-02-stage-b-simplification.md) |
 | B2/B3 passage refinement | Implemented | Topic-specific passage groups | Preserve B1 packaging and direct-evidence/supporting-context roles. Classification selects coherent groups; map verifies and indexes them. Historical schema-v1 runs remain unchanged; no extra LLM pass. | B1, B2/B3, shared tracing | Historical [passage plan](superpowers/plans/2026-10-01-b3-b4-passage-evidence.md) |
 | Shared source-item resolver | Deferred | Uniform paragraph/table evidence rendering | Reuse canonical source text/cells with Docling IDs, pages and headings in B2 input preparation and review. Keep B1 unchanged; agree on hash-verified Stage A contract before implementation. | Stage A, B1 provenance, B2, reviewer | User requested deferral on 2026-10-01 |
@@ -38,12 +37,15 @@ component IDs match the authoritative diagram in
 | D1–D4 | Implemented | Orchestrated parties, facilities and interest extraction | One public fixed-Python orchestrator coordinates one specialist with B4/B5 tools; validates the agreed cited JSON, entity references and decimal-rate arithmetic; persists complete results and debug traces. B3 completion hands off directly, with no orchestration LLM. | B3 readiness; B4/B5, C | [Stage D plan](superpowers/plans/2026-10-03-stage-d-extraction.md) |
 | Stage D extraction evaluations | Pending | Human-reviewed field-level reference and error analysis | AI-assisted first-pass drafts cover all eight golden documents (97 proposed facts); human review, reference promotion and scoring remain pending. Compare independent extractions only with approved values/support; never supply reference answers to any pipeline/model stage. | D1–D4, human review | [Draft reference packet](extraction_reference_drafts.md) |
 | Extraction reference review controls | Implemented | Separate offline human review app | Approve/edit/reject/unsure, notes, save-and-next, missing facts, original source preview and export; transactional SQLite revision history preserves immutable drafts and rejects stale saves. 38 focused tests passed; isolated browser save/reload checks. No automatic reference promotion. | AI draft packet | [Review plan](superpowers/plans/2026-10-05-extraction-reference-review.md) |
+| Golden end-to-end baseline | Implemented | Eight-source evaluation and offline error analysis | All eight attempted against frozen references. Default baseline found table context failure; handoff fixed. DeepSeek Chat route returned 404. Explicit Luna medium/high variant completed 1/8: 14 known facts matched, 83 unassessed after failures. 229 working calls/$0.632514 estimated, plus separately accounted probes/unknown-cost failures. 261 document request bodies audited; 192 validated checkpoints retained. No overall accuracy claim or production model default change. Human gold/promotion remains pending. | A–D, provisional reference | [Completed report](evaluations/2026-10-06-golden-end-to-end.md) |
+| B2/B3 neighboring-table handoff | Implemented | Render missing table context from canonical Stage A | Optional conversion input validates source and canonical hash; native B1 table rendering fills selected neighbor context only. Core/B1 content is unchanged, new profiles bind canonical input and B3 revalidates it. Runner wires conversion and exposes classifier concurrency. 161 focused checks passed and eight source-only preflights passed; 011 live run reached D4. Broader uniform resolver remains deferred. | A artifact, B1 | [Recovery plan](superpowers/plans/2026-10-06-b2-table-handoff-recovery.md) |
 | Stage D richer retrieval/rate policies | Deferred | Additional specialists, field-level citations and conditional calculations | Evaluate targeted evidence broadening, per-attribute citations, negative benchmark rates, pricing-grid applicability and complex formulas before expanding the bounded initial specialist. | D extraction evaluations | — |
 | B4/B5 visual topic explorer | Deferred | Human-readable topic-map visualization | Use B3 structure, B4 selections and B5 source text/provenance without new classification. Current saved-run HTML remains unchanged. | B4/B5 packets | — |
 | Observability: Phoenix | Deferred | Trace UI | Revisit later; no classification/map dependency. | Local telemetry | — |
 | Human topic annotation | Implemented | Golden passage label editor | Approved source queue, durable human saves/reload/export; human labels excluded from pipeline inputs. | Stage A | [Annotation plan](superpowers/plans/2026-10-01-human-topic-annotation.md) |
 | Human review HTML | Implemented | Saved-run reviewer | Current A/B1–B5/C/D review and original historical stage labels, using actual saved source evidence and attempt identities. Local execution workbench now complements this read-only view. | Debug snapshots | [Simplification plan](superpowers/plans/2026-10-02-stage-b-simplification.md) |
-| Telemetry restart correlation | Pending | Distinguish executions within one run ID | Correlate failures with exact call/span across run restarts. | Local events | — |
+| Telemetry restart correlation | Implemented | Distinguish executions within one run ID | Correlate failures with exact execution/call/span across run restarts; retain historical logs and show current execution progress. | Local events | [Plan](superpowers/plans/2026-10-04-execution-controls.md) |
+| Fresh pipeline runs | Implemented | Explicit whole-pipeline cache bypass | `reuse_cache=False` rebuilds A through D under a unique generated execution directory, without deleting or overwriting previous caches. Dashboard exposes the same control. | Runner, workbench | [Plan](superpowers/plans/2026-10-04-execution-controls.md) |
 
 Current registry IDs use `stage-b-v2`. Historical unmarked runs and the
 verification evidence below retain old B2 heuristics, B3 classification and B4
@@ -54,6 +56,29 @@ Saved plans/reports remain history. The 011 ablations motivate this simplificati
 but do not prove a universal improvement or isolate stochastic/packing effects.
 
 ## Verification evidence
+
+### Fresh runs and execution correlation — 2026-10-04
+
+- Repaired the registry's broken Markdown table by removing the blank line
+  inside its rows; a regression checks contiguous rows and six columns.
+- Added the default-on `reuse_cache` runner/server/UI control. Disabled reuse
+  allocates a unique complete A/B/D artifact tree, including isolated B2
+  checkpoints. Repeated fresh invocations never overwrite old caches/results.
+- Offline real-stage integration covers both A10 modes: a second reuse run
+  skips conversion/classification, while a fresh run repeats both and writes
+  new canonical JSON, topic map and extraction. Original cache/source bytes
+  remain unchanged.
+- Events/debug snapshots now carry a distinct execution ID per top-level call.
+  Nested/concurrent calls share it; analytics keeps run totals plus execution
+  aggregates. Span/attempt failures and current stage/batch projections are
+  execution-scoped. Historical logs remain readable and unchanged.
+- Full working-tree suite: **428 passed**, including loopback HTTP tests and
+  HTML JavaScript syntax checks. No paid calls or source/reference-store changes.
+  Evaluation design and deferred architecture work remain parked.
+- Separately fixed the reported corporate-role leak: prompt/schema guidance
+  and validation reject compound labels such as `borrower_subsidiary`; generic
+  `parent_party_id`/`child_party_id` relationships are retained. Historical
+  provider responses/results were not rewritten.
 
 ### Local pipeline workbench — 2026-10-04
 
@@ -107,7 +132,6 @@ but do not prove a universal improvement or isolate stochastic/packing effects.
   record-level citations and simple nonnegative rate policies are initial scope.
 - Pipeline D1/D3/D4 boxes are solid green; D2 is solid purple. C remains isolated,
   B4/B5 remain shared retrieval tools. The HTML reviewer and Phoenix stay unchanged.
-
 
 ### B4/B5 retrieval and evidence packaging — 2026-10-03
 
@@ -171,6 +195,120 @@ but do not prove a universal improvement or isolate stochastic/packing effects.
   fails before provider calls rather than producing incomplete evidence.
 
 ### Human topic annotation — 2026-10-01
+
+PDF passage highlights — implemented 2026-10-02: original rendered PDF pages
+show unfilled bright-red outlines with 8px display padding for the selected canonical item, using recorded Docling
+page dimensions and provenance only. Multiple regions/pages remain separate;
+a page selector and missing/invalid-coordinate messages support review. New
+`annotation_regions.py` metadata is outside the unchanged passage catalog hash;
+source PDFs, label payloads, taxonomy, revisions and notes are not migrated.
+Verified all four active catalogs continue resolving their existing saved labels.
+The user continued saving during the build; newer decisions were retained, not
+replaced with older backups. Coordinate/preservation tests and existing suite:
+290 passed via `uv run --no-sync python -m pytest -q`. Browser verification on
+011 confirms paragraph alignment, same-page updates, resize and real multi-page
+navigation. No model calls or human-label writes were made by verification.
+Plan: [PDF highlight implementation](superpowers/plans/2026-10-02-annotation-pdf-highlights.md).
+Fresh pre-restart copies and the record-level preservation audit:
+`tmp/runs/annotation-highlight-backups-20261002.F5rdry/`. All preexisting
+decisions (including notes/revisions/timestamps) matched the backups; additional
+010 decisions saved by the user while verification ran were retained.
+
+Reviewed golden-set A10 comparison — completed 2026-10-03:
+User requested A10 on/off for all currently reviewed human/AI-assisted source
+passages, using only DeepSeek V4 Flash/medium. Freeze a fresh reference snapshot
+with redundant backups, keep A5 inference unchanged and heuristics absent, and
+use the current B2 classifier/transport with concurrency four. Infer in a
+reference-isolated process; retain all requests, attempts and checkpoints. Score
+offline against the identical population in both modes, with per-document
+results, cache-neutral estimates and request-packing caveats. Do not modify saved
+decisions, sources or historical runs. Root:
+`tmp/runs/benchmark-golden-a10-deepseek-medium-20261003/`.
+Frozen population: 1,622 passages (010: 438; 011: 264; 002: 187; 003: 696;
+057: 37). Identical A10-on inputs/settings allow free reuse of completed 010,
+011, 002 and 057 outputs; newly reviewed 003 targets and all A10-off inputs
+are evaluated separately. Pre-call checks verified canonical wording, pages,
+container ancestry and chunk memberships unchanged across modes; seven focused
+selection/parity/accounting tests passed. Historical experiment bytes preserved.
+Both modes completed and independently audited. Pooled F1 on/off 85.85%/84.80%,
+precision 88.52%/88.35%, recall 83.33%/81.52%, exact sets 77.62%/76.70%.
+Per-document F1 on/off: 010 88.57%/87.23%; 011 75.92%/68.58%;
+002 93.96%/97.07%; 003 85.52%/85.68%; 057 100%/92.31%.
+Mixed effect supports retaining A10-on provisionally, not a universal benefit.
+Observed estimates $0.26009/$0.20173; no-cache $0.26429/$0.20716 (+27.6% on).
+Comparable totals include historical reused calls; new estimated spend $0.30074.
+134/100 requests with 10/9 additional calls; initial packing 124/91 batches.
+All 234 document exchanges/source hashes/reference backups and original saved
+decisions verified; historical files unchanged and newer reviews retained.
+299 tests passed, including explicit atomic-group parity checks. Saved `offline-evaluation/comparison.json` and `report.md`
+under the root above document single-draw/mixed-reference/packing/cache caveats.
+
+Reviewed golden-set low-effort continuation — evaluation closed 2026-10-03:
+run DeepSeek V4 Flash `low` on the exact same frozen 1,033 reviewed passages
+and source packets as the completed medium/xhigh experiment. A10 enabled,
+no heuristic labels, concurrency four and five-second request-start spacing.
+Separate output root: `tmp/runs/benchmark-golden-deepseek-v4-low-20261003/`.
+Reuse guarded inference, checkpoints, debug responses and offline scoring;
+do not read newer live labels to expand the target set. Preserve the original
+experiment byte-for-byte. Compare scores and observed/no-cache estimates only
+after all five documents complete and source/reference/request audits pass.
+User-approved extension: also evaluate `gpt-5.6-luna` and `gpt-6-luna`, each
+at low and medium, on those same frozen inputs. Sequential configuration queue,
+concurrency four within each configuration. Separate root:
+`tmp/runs/benchmark-golden-luna-low-medium-20261003/`. Final deliverable is a
+concise visual accuracy/cost tradeoff, including cache-sensitive/no-cache
+estimates, per-document consistency, retries and latency caveats; never mix
+partial scores with completed rankings or feed references to inference.
+
+Final results on the frozen 1,033 passages: DeepSeek V4 medium 86.71% F1,
+xhigh 86.39%, low 84.86%; GPT-5.6 Luna medium 82.19%. Observed estimated
+costs respectively $0.17661, $0.10834, $0.17703 and $0.31010; no-cache
+estimates $0.18044, $0.16967, $0.18140 and $0.27480. Additional calls beyond
+87 initial batches were 9, 5, 6 and 27. GPT-5.6 Luna low and GPT-6 Luna
+low/medium remained incomplete after one bounded checkpoint recovery each:
+27/45, 39/45 and 40/45 batches of document 010 validated; partial spend
+$0.08776, $0.05821 and $0.07686. They receive no full-set accuracy score.
+Malformed JSON and neighbor-only evidence violations were saved, not repaired
+silently. Responses versus Chat JSON-output enforcement is a transport
+confound; do not equate output-contract failure with classification accuracy.
+All 541 document requests audited against exact source-only packets, source
+hashes and frozen references; original records and historical runs preserved.
+Independent score/cost recomputation passed for all completed settings, and
+301 tests passed. One initial tiny probe has unknown cost, separate from
+fully accounted document requests. Gateway estimates are not invoices.
+Joint results: `tmp/runs/benchmark-golden-luna-low-medium-20261003/offline-evaluation/comparison.json`;
+audit: `offline-evaluation/request-preservation-audit.json` in that root.
+Next proposed check is structured-output parity before interpreting Luna
+failures; no additional paid reruns or production transport changes approved.
+
+Reviewed golden-set effort benchmark — completed 2026-10-03: compared
+DeepSeek V4 Flash `medium` and `xhigh` across the frozen 1,033 reviewed passages
+in 010, 011, 002, 003 and 057, accepting saved human and Codex-assisted decisions
+as requested. A10 is enabled; no historical heuristic stage is invoked. Reuse
+the current classifier's prompt, source packet construction, validation and
+checkpoints with an experiment-only reviewed-ID target selector. Unreviewed
+source items supply context but are not negatives. Reference categories/notes
+never enter requests; the inference process is blocked from reading reference
+paths. Models run sequentially, at concurrency four with five-second request
+start spacing. Intermediate responses, attempts, costs and redundant reference
+backups persist under `tmp/runs/benchmark-golden-deepseek-v4-20261003/`.
+Do not treat this selected-target, mixed-reference evaluation as directly
+comparable to the earlier all-passage, human-only 011 experiment. Medium:
+86.71% micro-F1, 87.00% precision, 86.42% recall, 81.03% exact set agreement;
+xhigh: 86.39% micro-F1, 85.92% precision, 86.87% recall, 80.45% exact agreement.
+Estimated classification costs are $0.17660826 and $0.10833590, respectively;
+xhigh benefited from warmed input caching. No-cache estimates are $0.18043802
+and $0.16966838, not evidence that xhigh is intrinsically cheaper. All 174
+batches finished; 96/92 requests included 9/5 validation-failed responses and
+additional calls, respectively. Attempt-ID reconciliation avoids historical
+resume-numbering overcounts in raw telemetry. No classification request has
+unknown estimated cost; estimates use dated gateway rates, not invoices.
+The independent completion audit verified all 188 source-only requests, source
+and reference fingerprints, redundant backups, original label records and
+newer saves. Tests: 294 passed. Saved comparison and audit:
+`tmp/runs/benchmark-golden-deepseek-v4-20261003/offline-evaluation/comparison.json`
+and `tmp/runs/benchmark-golden-deepseek-v4-20261003/completion-audit.json`.
+No production classifier contract or diagram component status changed.
 
 Benchmark recovery — 2026-10-02: five-model passage classification experiment
 is complete under `tmp/runs/benchmark-011-five-20261002-v2/`. Original

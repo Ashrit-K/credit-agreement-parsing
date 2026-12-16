@@ -57,8 +57,13 @@ def build_annotation_document(canonical, hierarchy, *, source_sha256, name, docu
     # A changed conversion produces a different catalog. Prior human decisions
     # stay attached to their original evidence instead of silently drifting.
     digest = hashlib.sha256(json.dumps(passages, sort_keys=True).encode()).hexdigest()
+    # Display geometry lives outside the hashed passages. Preserve every
+    # existing source/catalog filename and human review without migration.
+    from .annotation_regions import build_preview_regions
+    regions, warnings = build_preview_regions(canonical, [p['item_id'] for p in passages])
     return {'document_id': document_id, 'name': name, 'source_sha256': source_sha256,
-            'catalog_sha256': digest, 'passages': passages}
+            'catalog_sha256': digest, 'passages': passages,
+            'preview_regions': regions, 'preview_warnings': warnings}
 
 
 class AnnotationStore:

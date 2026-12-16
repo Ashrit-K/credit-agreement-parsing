@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "observed_date": "2026-10-02",
+  "source": "https://opencode.ai/docs/zen/#pricing",
+  "capture_method": "Public gateway pricing; not workspace-specific",
+  "currency": "USD",
+  "unit": "per 1000000 tokens",
+  "models": {"jev-1.13": {"input_per_million": 0.042, "output_per_million": 0.0}}
+}

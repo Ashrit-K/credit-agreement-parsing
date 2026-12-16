@@ -34,6 +34,40 @@ def test_reject_path_traversal(tmp_path):
     with pytest.raises(ValueError): operation(run_id='../bad', trace_root=tmp_path)
 
 
+def test_execution_id_is_shared_nested_but_changes_on_restart(tmp_path):
+    @traced('C')
+    def child():
+        current_trace().event('llm_attempt', {'execution_id': 'cannot-spoof'})
+    @traced('pipeline')
+    def root(**kwargs):
+        child()
+    for _ in range(2):
+        root(run_id='same', debug=True, trace_root=tmp_path)
+    rows = [json.loads(line) for line in (tmp_path/'same/events.jsonl').read_text().splitlines()]
+    starts = [row for row in rows if row['stage'] == 'pipeline' and row['event'] == 'stage_started']
+    assert starts[0]['execution_id'] != starts[1]['execution_id']
+    for start, group in zip(starts, (rows[:5], rows[5:])):
+        assert {row['execution_id'] for row in group} == {start['execution_id']}
+    snapshots = [json.loads(p.read_text()) for p in (tmp_path/'same/debug').glob('*.json')]
+    assert {s['_trace']['execution_id'] for s in snapshots if isinstance(s, dict)} == {
+        start['execution_id'] for start in starts}
+
+
+def test_restart_failure_does_not_contaminate_identical_later_batch(tmp_path):
+    from credit_agreement_extractor.tracing import summarize_run
+    folder = tmp_path/'restart'; folder.mkdir()
+    common = {'stage':'C','span_id':'reused-span','source_sha256':'doc',
+              'batch_id':'batch-1','attempt':1,'attempt_id':'reused-attempt'}
+    rows = [dict(common, event='llm_attempt', execution_id='first', model='test', status='received'),
+            dict(common, event='batch_failed', execution_id='first'),
+            dict(common, event='stage_finished', execution_id='first', status='failed'),
+            dict(common, event='llm_attempt', execution_id='second', model='test', status='received')]
+    (folder/'events.jsonl').write_text('\n'.join(json.dumps(row) for row in rows))
+    result = summarize_run('restart', trace_root=tmp_path)
+    assert result['failed_requests'] == 1
+    assert result['by_execution_id']['second']['failed_requests'] == 0
+
+
 def test_debug_saves_artifact_contents(tmp_path):
     from dataclasses import dataclass
     from pathlib import Path

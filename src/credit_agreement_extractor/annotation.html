@@ -7,12 +7,24 @@
 :root{--ink:#1e293b;--muted:#64748b;--line:#dbe2eb;--bg:#f2f5f9;--violet:#6941c6;--green:#087f5b}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 system-ui,-apple-system,sans-serif}button,select,textarea{font:inherit}button,select{cursor:pointer}button{border:1px solid var(--line);border-radius:9px;background:white;color:var(--ink);padding:9px 14px}button:hover{border-color:var(--violet);background:#f8f5ff}button:disabled{opacity:.45;cursor:default}button:focus-visible,a:focus-visible,select:focus-visible{outline:3px solid #b7a0ed;outline-offset:2px}header{background:#fff;border-bottom:1px solid var(--line);padding:16px 24px;display:flex;justify-content:space-between;gap:18px;align-items:center}h1{font-size:20px;margin:0;font-weight:650;letter-spacing:-.5px}.eyebrow{color:var(--violet);font-size:11px;font-weight:750;letter-spacing:1.4px;text-transform:uppercase}.subtitle{color:var(--muted);font-size:12px}.badge{border:1px solid #d3c5ee;color:#5935a4;background:#f8f5ff;padding:6px 12px;border-radius:99px;font-size:12px}.toolbar{padding:13px 24px;display:flex;align-items:center;gap:14px;background:#fff;border-bottom:1px solid var(--line)}.arrow{font-size:24px;width:55px;height:46px;padding:0;flex-shrink:0}.doc-picker{flex:1;min-width:0}.doc-picker select{max-width:100%;width:440px;border:1px solid var(--line);padding:8px;border-radius:8px;background:#fff}.position{color:var(--muted);font-size:12px}.progress{width:170px}.track{height:5px;border-radius:4px;background:#e7ecf3;margin-top:6px;overflow:hidden}.fill{height:100%;background:var(--green);width:0;transition:width .2s}.layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(420px,.9fr);gap:18px;height:calc(100vh - 159px);min-height:570px;padding:18px 24px}.panel{background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:0 4px 15px #0f172a04}.source{display:flex;flex-direction:column}.panel-head{padding:12px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;justify-content:space-between}.panel-head strong{font-size:13px}.tabs{display:flex;gap:5px}.tabs button{padding:5px 10px;font-size:12px}.tabs button.active{background:#eee7fa;color:var(--violet);border-color:#d0bde9}iframe{border:0;width:100%;flex:1;background:#e4e8ef;min-height:0}.reading{flex:1;overflow:auto;padding:22px 28px}.context-item{padding:12px 0;border-bottom:1px solid #edf0f5}.context-item.current{background:#faf5e7;border-left:3px solid #d6a339;padding:12px 14px;margin-left:-14px}.item-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8}.item-meta{color:var(--muted);font-size:11px;margin-bottom:5px}.right{display:grid;grid-template-rows:minmax(180px,1fr) minmax(285px,1.1fr);gap:16px;min-height:0}.passage-panel,.label-panel{display:flex;flex-direction:column;min-height:0}.passage-body{padding:18px 22px;overflow:auto;flex:1}.heading-path{font-size:12px;color:var(--muted);margin-bottom:12px}.passage-body .item-text{font-size:15px}.pill{background:#eff3f8;border-radius:5px;padding:3px 8px;font-size:11px;color:#546174}.saved{background:#e4f4ed;color:var(--green)}details{margin-top:14px}summary{cursor:pointer;color:var(--muted);font-size:12px}pre{font-size:12px;white-space:pre-wrap;background:#f6f8fb;padding:12px;border-radius:8px}table{border-collapse:collapse;width:100%;font-size:13px;margin:8px 0}td{border:1px solid var(--line);padding:8px;vertical-align:top;white-space:pre-wrap}tr:first-child td{background:#f2f5fa;font-weight:650}.topics{padding:12px 16px;overflow:auto;flex:1}.topic-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px}.topic-option{border:1px solid var(--line);border-radius:8px;padding:9px 10px;display:flex;align-items:flex-start;gap:8px;font-size:12px;cursor:pointer}.topic-option:has(input:checked){border-color:#a78bcf;background:#f7f2ff}.topic-option input{accent-color:var(--violet);margin-top:3px}.topic-option small{display:block;font-size:10px;color:var(--muted)}.none{margin:11px 0;color:var(--muted);font-size:12px;display:block;cursor:pointer}.notes{width:100%;border:1px solid var(--line);border-radius:7px;padding:7px;resize:vertical;font-size:12px;min-height:38px}.actions{border-top:1px solid var(--line);padding:11px 16px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}.primary{background:var(--violet);border-color:var(--violet);color:#fff}.primary:hover{background:#5730ac;color:#fff}.save-status{font-size:12px;color:var(--muted);flex:1}.error{color:#b42318}.empty{padding:30px;color:var(--muted)}a{color:var(--violet);font-size:12px}.hidden{display:none!important}footer{font-size:11px;color:var(--muted)}@media(max-width:1000px){.layout{grid-template-columns:minmax(0,1fr) minmax(390px,1fr);padding:12px;gap:12px}.toolbar{padding:12px}.progress{width:110px}header{padding:12px}.badge{display:none}}@media(max-width:760px){.layout{height:auto;grid-template-columns:1fr}.source{height:65vh}.right{grid-template-rows:360px auto}.label-panel{min-height:360px}.progress{display:none}.toolbar{gap:8px}.arrow{width:40px}.doc-picker select{width:100%}}
 </style>
+<style>
+/* Geometry scales with the actual page image, not the browser viewport. The
+   overlay never intercepts clicks or writes into the source document. */
+.pdf-page-wrap{position:relative;width:100%;line-height:0}
+#pdfHighlights{position:absolute;inset:0;pointer-events:none}
+/* Keep recorded geometry untouched; expand only the visible, unfilled outline. */
+.pdf-highlight{position:absolute;background:transparent}
+.pdf-highlight::after{content:"";position:absolute;inset:-8px;border:2px solid #ff0000;background:transparent;box-shadow:0 0 0 1px rgba(255,255,255,.8);border-radius:2px}
+.page-controls{display:flex;gap:8px;align-items:center;margin-top:5px;line-height:1.4}
+#previewPages{padding:3px 6px;border:1px solid var(--line);border-radius:5px;background:#fff;font-size:12px}
+#highlightStatus{font-size:11px;color:var(--muted);max-width:290px}
+</style>
 </head>
 <body>
 <header><div><div class="eyebrow">Golden set / Human annotation</div><h1>Read the passage. Assign its topics.</h1><div class="subtitle">Review original evidence, save your decisions, then move forward.</div></div><span class="badge">Human labels · separate evaluation store</span></header>
 <div class="toolbar"><button id="previous" class="arrow" aria-label="Previous passage">←</button><div class="doc-picker"><select id="documents" aria-label="Golden document"></select><div class="position" id="position">Loading golden set…</div></div><div class="progress"><span id="progressText" class="position">0 reviewed</span><div class="track"><div id="progressFill" class="fill"></div></div></div><button id="next" class="arrow" aria-label="Next passage">→</button></div>
 <main class="layout">
-<section class="panel source"><div class="panel-head"><div><strong>Source document</strong><div id="sourcePage" class="position"></div></div><div class="tabs"><button id="originalTab" class="active">Original</button><button id="readingTab">Reading view</button><a id="openSource" target="_blank" rel="noopener">Open ↗</a></div></div><div id="pdfPreview" style="flex:1;overflow:auto;background:#e4e8ef"><img id="pdfPage" alt="Original PDF page" style="display:block;width:100%;height:auto"></div><iframe id="sourceFrame" title="Original HTML source document" class="hidden" sandbox=""></iframe><div id="reading" class="reading hidden"></div></section>
+<section class="panel source"><div class="panel-head"><div><strong>Source document</strong><div id="sourcePage" class="position"></div><div id="pageControls" class="page-controls"><select id="previewPages" aria-label="Page of selected passage" class="hidden"></select><span id="highlightStatus" role="status"></span></div></div><div class="tabs"><button id="originalTab" class="active">Original</button><button id="readingTab">Reading view</button><a id="openSource" target="_blank" rel="noopener">Open ↗</a></div></div><div id="pdfPreview" style="flex:1;overflow:auto;background:#e4e8ef"><div class="pdf-page-wrap"><img id="pdfPage" alt="Original PDF page" style="display:block;width:100%;height:auto"><div id="pdfHighlights" aria-hidden="true"></div></div></div><iframe id="sourceFrame" title="Original HTML source document" class="hidden" sandbox=""></iframe><div id="reading" class="reading hidden"></div></section>
 <div class="right">
 <section class="panel passage-panel"><div class="panel-head"><strong id="passageTitle">Current passage</strong><span id="reviewState" class="pill">Unreviewed</span></div><div id="passage" class="passage-body"></div></section>
 <section class="panel label-panel"><div class="panel-head"><div><strong>Assign topics</strong><div class="position">Select every category supported by this passage.</div></div><a id="export" href="#">Export labels</a></div><div class="topics"><div id="topicGrid" class="topic-grid"></div><label class="none"><input type="checkbox" id="noTopics"> No topic applies — mark this passage reviewed</label><textarea id="notes" class="notes" placeholder="Optional review note" aria-label="Review note"></textarea></div><div class="actions"><span id="saveStatus" class="save-status">Saved decisions reload automatically.</span><button id="save">Save</button><button id="saveNext" class="primary">Save & next →</button><footer>Labels are never included in pipeline model requests.</footer></div></section>
@@ -33,6 +45,35 @@ function selected(){return [...$('topicGrid').querySelectorAll('input:checked')]
 // reviewed_topics stays in storage for evaluation; it never forces re-review here.
 function fullyReviewed(a){return Boolean(a?.reviewed)}
 function refreshProgress(){if(!doc)return;const count=doc.passages.filter(p=>fullyReviewed(annotations[p.item_id])).length;$('progressText').textContent=`${count} / ${doc.passages.length} reviewed`;$('progressFill').style.width=`${100*count/doc.passages.length}%`}
+// These helpers only read source provenance. They never modify passage objects,
+// annotations, catalog identity, selected topics or the existing save payload.
+function drawPdfHighlights(){
+ $('pdfHighlights').replaceChildren();
+ if(!doc||!doc.name.toLowerCase().endsWith('.pdf'))return;
+ const p=doc.passages[index],page=Number($('previewPages').value),image=$('pdfPage');
+ if(!image.complete||!image.naturalWidth)return;
+ const regions=(doc.preview_regions?.[p.item_id]||[]).filter(r=>r.page===page);
+ for(const region of regions){const box=document.createElement('div');box.className='pdf-highlight';
+  for(const key of ['left','top','width','height'])box.style[key]=(region[key]*100)+'%';
+  $('pdfHighlights').append(box)}
+ const warnings=doc.preview_warnings?.[p.item_id]||[];
+ $('highlightStatus').textContent=regions.length?`Selected passage highlighted${warnings.length?' · some coordinates unavailable':''}`:'Highlight unavailable — no usable recorded coordinates on this page.';
+ const box=$('pdfHighlights').firstElementChild,preview=$('pdfPreview');
+ if(box){const top=box.offsetTop,bottom=top+box.offsetHeight;
+  if(top<preview.scrollTop||bottom>preview.scrollTop+preview.clientHeight)preview.scrollTop=Math.max(0,top-40)}
+}
+function showPdfPage(){
+ if(!doc)return;
+ const page=Number($('previewPages').value),source='/source?document='+encodeURIComponent(doc.document_id);
+ $('pdfHighlights').replaceChildren();$('sourcePage').textContent='Page '+page;
+ $('openSource').href=source+'#page='+page+'&view=FitH';
+ const image='/source-page?document='+encodeURIComponent(doc.document_id)+'&page='+page;
+ if($('pdfPage').getAttribute('src')!==image){$('highlightStatus').textContent='Loading source page…';$('pdfPage').src=image;$('pdfPreview').scrollTop=0}
+ else drawPdfHighlights();
+}
+$('pdfPage').onload=drawPdfHighlights;
+$('pdfPage').onerror=()=>{$('pdfHighlights').replaceChildren();$('highlightStatus').textContent='Source page could not be rendered. Use Reading view or Open.'};
+$('previewPages').onchange=showPdfPage;
 function render(){if(!doc||!doc.passages.length)return;const p=doc.passages[index],a=annotations[p.item_id];dirty=false;
  $('position').textContent=`Document ${documentIndex+1} of ${documents.length} · Passage ${index+1} of ${doc.passages.length} · ${p.pages.length?'Page '+p.pages.join(', '):'HTML source'}`;
  $('passageTitle').textContent=`Passage ${index+1} / ${doc.passages.length}`;$('reviewState').textContent=fullyReviewed(a)?'Reviewed':'Unreviewed';$('reviewState').className='pill'+(fullyReviewed(a)?' saved':'');
@@ -43,7 +84,10 @@ function render(){if(!doc||!doc.passages.length)return;const p=doc.passages[inde
  $('sourcePage').textContent=p.pages.length?'Page '+p.pages.join(', '):'HTML source — page numbers unavailable';
  const source='/source?document='+encodeURIComponent(doc.document_id),fragment=p.pages.length?'#page='+p.pages[0]+'&view=FitH':'';
  const isPDF=doc.name.toLowerCase().endsWith('.pdf');$('openSource').href=source+fragment;
- if(isPDF){const image='/source-page?document='+encodeURIComponent(doc.document_id)+'&page='+(p.pages[0]||1);if($('pdfPage').getAttribute('src')!==image){$('pdfPage').src=image;$('pdfPreview').scrollTop=0}}
+ $('pageControls').classList.toggle('hidden',!isPDF);
+ if(isPDF){$('previewPages').replaceChildren();for(const page of p.pages){const option=textNode('option','Page '+page);option.value=page;$('previewPages').append(option)}
+  $('previewPages').classList.toggle('hidden',p.pages.length<2);
+  if(p.pages.length)showPdfPage();else{$('pdfPage').removeAttribute('src');$('pdfHighlights').replaceChildren();$('highlightStatus').textContent='Highlight unavailable — source page was not recorded.'}}
  else if($('sourceFrame').getAttribute('src')!==source)$('sourceFrame').src=source;
  const original=$('originalTab').classList.contains('active');$('pdfPreview').classList.toggle('hidden',!original||!isPDF);$('sourceFrame').classList.toggle('hidden',!original||isPDF);
  $('reading').replaceChildren();const page=p.pages[0];const context=page?doc.passages.filter(q=>q.pages.includes(page)):doc.passages.slice(Math.max(0,index-3),index+4);
@@ -52,7 +96,7 @@ function render(){if(!doc||!doc.passages.length)return;const p=doc.passages[inde
  $('previous').disabled=index===0&&documentIndex===0;$('next').disabled=index===doc.passages.length-1&&documentIndex===documents.length-1;$('saveNext').disabled=$('next').disabled;$('save').disabled=false;
  localStorage.setItem('golden-review-cursor',JSON.stringify({document_id:doc.document_id,item_id:p.item_id}));
 }
-async function loadDocument(nextIndex,initialItem=null){const token=++loadToken;documentIndex=nextIndex;doc=null;index=0;dirty=false;$('documents').selectedIndex=nextIndex;$('pdfPage').removeAttribute('src');$('sourceFrame').removeAttribute('src');$('reading').replaceChildren();$('sourcePage').textContent='Loading selected document…';$('passage').replaceChildren(textNode('p','Loading source evidence…','empty'));for(const id of ['save','saveNext','previous','next'])$(id).disabled=true;
+async function loadDocument(nextIndex,initialItem=null){const token=++loadToken;documentIndex=nextIndex;doc=null;index=0;dirty=false;$('documents').selectedIndex=nextIndex;$('pdfPage').removeAttribute('src');$('pdfHighlights').replaceChildren();$('previewPages').replaceChildren();$('highlightStatus').textContent='';$('sourceFrame').removeAttribute('src');$('reading').replaceChildren();$('sourcePage').textContent='Loading selected document…';$('passage').replaceChildren(textNode('p','Loading source evidence…','empty'));for(const id of ['save','saveNext','previous','next'])$(id).disabled=true;
  try{let result=await request('/api/document?document='+documents[nextIndex].id);if(token!==loadToken)return;
  if(result.status==='not_prepared'||result.status==='preparing'){if(result.status==='not_prepared')await request('/api/prepare',{document_id:documents[nextIndex].id});$('passage').replaceChildren(textNode('p','Preparing this document locally with Docling. This may take a few minutes. No model calls are made.','empty'));status('Preparing source passages…');await new Promise(resolve=>setTimeout(resolve,2000));if(token===loadToken)return loadDocument(nextIndex,initialItem);return}
  if(result.status==='failed')throw new Error(result.error);

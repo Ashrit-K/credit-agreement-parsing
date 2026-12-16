@@ -162,6 +162,17 @@ missing facts, and save/advance. Decisions retain revision history in a separate
 ignored SQLite store; the original AI draft stays immutable. Export is for offline
 evaluation only, never a pipeline input. The old static HTML is read-only history.
 
+The [eight-document end-to-end evaluation](docs/evaluations/2026-10-06-golden-end-to-end.md)
+completed its attempts against that frozen provisional reference. It fixed the
+canonical neighboring-table handoff without changing B1. DeepSeek's documented
+Chat route returned 404, so an explicit Luna medium/high Responses variant was
+evaluated with production defaults unchanged. Only 1/8 reached final extraction:
+011 matched 14 known facts; 83 reference facts remain unassessed after failures.
+The working variant recorded 229 calls at an estimated $0.632514, with separate
+unknown-cost route failures. References, source-only request audits, raw traces
+and 192 validated checkpoints remain available. This is a reliability finding,
+not an overall extraction-accuracy claim; the report details syntax/scope errors.
+
 ## Local pipeline workbench
 
 ```bash
@@ -179,6 +190,10 @@ Selecting a saved run, refreshing or inspecting artifacts never calls a model.
   Python Stage D APIs also default to Pro/high; general Stage C defaults are unchanged.
 - A10 and debug captures default on. Basic events persist with debug off, but
   uncaptured intermediate contents are explicitly unavailable.
+- **Reuse cache** defaults on for A/B artifacts and B2 checkpoints. Uncheck it
+  to rebuild the entire A→B→D chain under a new `tmp/executions/execution-*/`
+  directory; previous caches and saved outputs remain unchanged. D extraction
+  still runs when cache reuse is enabled—it does not replay an old D result.
 - Connected A/B/D component buttons show actual started/completed/cached/skipped/
   failed status. A5/A6 configure the converter; A8 runs conversion. Cache hits
   skip, rather than replay, A4–A11. Batch counts do not pretend to be provider progress.
@@ -187,6 +202,18 @@ Selecting a saved run, refreshing or inspecting artifacts never calls a model.
   the original PDF page. Topics reuse the real saved-run reviewer.
 - Historical runs retain their original numbering. Unrecorded substeps remain
   unrecorded. Controller restart marks unfinished owned jobs interrupted.
+- Every top-level API invocation has an `execution_id`, including restarts
+  using the same `run_id`. Nested stages share that identity. Run analytics
+  includes `by_execution_id`; live progress shows the latest execution while
+  saved events and debug captures preserve all executions.
+
+The Python equivalent of a fresh run is:
+
+```python
+from credit_agreement_extractor import run_pipeline
+
+result = run_pipeline("raw_documents/pdf/example.pdf", reuse_cache=False, debug=True)
+```
 
 The standard-library server binds only `127.0.0.1`, accepts registered PDF IDs
 instead of arbitrary paths, validates launch origin/token, and holds an exclusive
@@ -196,6 +223,98 @@ are never supplied to the pipeline. No new frontend/Python dependency is require
 
 [Workbench design](docs/superpowers/specs/2026-10-04-pipeline-workbench-design.md)
 and [build plan](docs/superpowers/plans/2026-10-04-pipeline-workbench.md).
+
+## Evidence-based decisions
+
+We use saved reference labels and repeatable classification evaluations to test
+architectural assumptions, rather than assuming more preprocessing or reasoning
+must improve accuracy. Reference labels are used only for offline scoring;
+model requests contain source evidence and the shared taxonomy, never reviewed
+answers. Responses, checkpoints, usage and estimated costs are retained for reuse.
+
+### Hierarchy context and heuristic topic proposals
+
+On 2026-10-02 we compared three configurations on the same 264 reviewed passages
+of `011_credit_agreement`, using each model at high effort. Here, **historical
+B2** means the removed heuristic proposal step, not today's B2 LLM classifier.
+
+| Model | A10 + heuristics | A10, no heuristics | Neither A10 nor heuristics |
+| --- | ---: | ---: | ---: |
+| DeepSeek V4 Flash | 71.62% F1 | 74.69% F1 | 68.61% F1 |
+| DeepSeek V4.1 Flash | 71.34% F1 | 75.10% F1 | 65.41% F1 |
+| Qwen 3.8 Flash | 69.47% F1 | 72.73% F1 | 64.35% F1 |
+
+- **Remove heuristic proposals:** source-only LLM classification improved F1
+  for all three generative models in this experiment. Current Stage B therefore
+  uses B1 chunks → B2 LLM classification → B3 topic map. A separate Jev check
+  was essentially flat (68.82% with proposals, 68.63% without), so the effect
+  was not uniform across every model tested.
+- **Keep A10 enabled by default:** removing its heading-path context lowered
+  F1 versus keeping A10 without heuristics for all three models. An explicit
+  `use_hierarchy=False` option remains available for further ablations.
+- **Limits:** one agreement and one sample per setting; removing hierarchy also
+  changed request packing from 18 to 12 batches. A5 Docling inference stayed
+  enabled. This supports practical defaults, not proof of a corpus-wide causal
+  benefit. Historical runs also have incomplete cost coverage.
+
+Saved evidence: `tmp/runs/benchmark-011-no-b2-20261002/offline-evaluation/comparison.json`
+and `tmp/runs/benchmark-011-no-a10-no-b2-20261002/offline-evaluation/comparison.json`.
+These local ignored files are not included in a fresh clone; the tracked
+[backlog](docs/build_backlog.md) retains the experiment summary and limitations.
+
+### Broader A10 validation
+
+The expanded 2026-10-03 A10 comparison used only DeepSeek V4 Flash/medium on a
+new frozen 1,622-passage reference across five agreements. A10-on/off F1 was
+**85.85% / 84.80%**, recall **83.33% / 81.52%**, and exact label sets
+**77.62% / 76.70%**. Results were mixed: A10 helped on 010/011/057, hurt on
+002, and was nearly flat on 003. No-cache estimated cost was $0.26429 versus
+$0.20716 (+27.6% with A10). We retain A10-on provisionally, not as a claim
+that hierarchy improves every document. Source content/chunk membership was
+verified identical; size-bounded batch packing changed, and this is one sample
+per mode on mixed human/AI-assisted references. Four identical A10-on results
+were reused without new calls. Both audits verified all 234 exchanges and saved
+decisions; full recorded costs include reuse, while new estimated spend was
+$0.30074. Local evidence:
+`tmp/runs/benchmark-golden-a10-deepseek-medium-20261003/offline-evaluation/report.md`
+and `comparison.json` alongside it.
+
+### Stage B model and effort
+
+The 2026-10-03 comparison held the input/reference population fixed at 1,033
+reviewed passages across five agreements, with A10 enabled and no heuristic
+proposals. Saved human and Codex-assisted labels were accepted as the reference;
+unreviewed passages and unknown topic coverage were not treated as negatives.
+
+| Completed configuration | Micro-F1 | Exact label set | Estimated USD | No-cache estimate USD |
+| --- | ---: | ---: | ---: | ---: |
+| DeepSeek V4 Flash / medium | 86.71% | 81.03% | 0.17661 | 0.18044 |
+| DeepSeek V4 Flash / xhigh | 86.39% | 80.45% | 0.10834 | 0.16967 |
+| DeepSeek V4 Flash / low | 84.86% | 79.38% | 0.17703 | 0.18140 |
+| GPT-5.6 Luna / medium | 82.19% | 75.31% | 0.31010 | 0.27480 |
+
+**Decision:** `reflect_topics(chunks)` now defaults to `deepseek-v4-flash` with
+`reasoning_effort="medium"`, the highest observed agreement. Call-time model
+and effort overrides remain available; the generic Stage C client defaults
+are unchanged. The new defaults use model/settings-keyed checkpoints and do
+not silently reuse Luna results.
+
+Medium versus xhigh is a small difference, not an established universal winner.
+Low did not reduce cost here. Xhigh's observed cost benefited from warmed caching;
+no-cache estimates remove cache-read discounts and cache-write surcharges.
+GPT-5.6 low and GPT-6 low/medium did not finish the output contract after bounded
+recovery and receive no full-set accuracy scores. Transport JSON enforcement
+differed, which may affect reliability. Costs include failed document attempts,
+use dated gateway rates rather than invoices, and exclude one tiny probe whose
+cost is unknown. This selected mixed-reference subset is not directly comparable
+to the earlier human-only 011 benchmark.
+
+All 541 document exchanges were audited against source-only packets; frozen
+source/reference hashes and saved decisions were verified preserved. Independent
+score/cost checks passed. Local evidence and detailed caveats:
+`tmp/runs/benchmark-golden-luna-low-medium-20261003/offline-evaluation/report.md`
+and `comparison.json` in the same directory. The practical defaults remain
+revisable as more representative references and repeated trials become available.
 
 ## Requirements
 
@@ -230,7 +349,7 @@ OPENCODE_API_STYLE=responses
 ```
 
 The `.env` file is ignored by Git. Never commit API keys or other credentials.
-The shared OpenCode client is wired into B2. B2 defaults to Luna/high; the
+The shared OpenCode client is wired into B2. B2 defaults to DeepSeek V4 Flash/medium; the
 general client defaults to medium reasoning. Model/API-style/reasoning overrides
 are available per call. Stage D reuses this transport for initial legal-term extraction.
 
@@ -538,6 +657,12 @@ table, pages and optional JSON are on the right, above multi-select topic labels
 Save or Save & next persists human decisions to disk; arrows move between
 passages and continue to the next approved document. Definitions appear on hover.
 The reading view highlights the current passage within its page context.
+The PDF preview also draws unfilled bright-red bounding boxes with 8px display padding using recorded Docling
+provenance. Boxes update with the selected passage and scale with the page
+image; a page selector appears for passages spanning multiple pages. Missing
+or invalid coordinates are flagged rather than guessed. This read-only preview
+metadata lives outside the passage catalog hash, so existing labels, revisions,
+notes and source/catalog fingerprints remain unchanged. No source PDF is edited.
 
 The eight approved sources are ordered in `evaluations/golden_documents.json`.
 Missing conversions are prepared locally on selection with `use_hierarchy=True`

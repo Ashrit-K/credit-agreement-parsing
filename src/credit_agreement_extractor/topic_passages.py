@@ -42,8 +42,34 @@ def packet_hash(packets: list[dict]) -> str:
     return hashlib.sha256(json.dumps(packets, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+class MissingNeighborTableText(ValueError):
+    """Canonical context is required before scheduling any provider request."""
+
+
+def canonical_table_context(document, conversion):
+    """Reuse B1's native renderer only after source and canonical hash checks.
+
+    This supplies text for neighboring tables; it does not alter B1 packaging,
+    core joined content, the canonical document, or paragraph interpretation.
+    """
+    if conversion.source_sha256 != document['source_sha256']:
+        raise ValueError('Neighbor table conversion belongs to a different source.')
+    raw=conversion.docling_json_path.read_bytes()
+    fingerprint=hashlib.sha256(raw).hexdigest()
+    if fingerprint!=document.get('inputs',{}).get('docling_json_sha256'):
+        raise ValueError('Neighbor table canonical hash does not match B1.')
+    from .chunking import _render_table
+    canonical=json.loads(raw)
+    tables={t['self_ref']:t for t in canonical.get('tables',[])}
+    missing={i['item_id'] for c in document['chunks'] for i in c['items']
+             if i['item_id'].startswith('#/tables/') and not(i.get('original_text') or i.get('text'))}
+    return {item_id:_render_table(tables[item_id],item_id=item_id)
+            for item_id in missing if item_id in tables},fingerprint
+
+
 def build_passage_packets(document: dict, *,
-                          boundary_context_groups: int = 1) -> list[dict]:
+                          boundary_context_groups: int = 1,
+                          table_texts: dict | None = None) -> list[dict]:
     """Package unchanged B1 leaves plus bounded atomic neighboring groups.
 
     B1 keeps explicit list ancestors on items and lists its atomic group IDs on
@@ -84,11 +110,14 @@ def build_passage_packets(document: dict, *,
                   'neighbor_items':[record(i) for i in neighbors],
                   'heading_path':list(headings.values()),
                   'allowed_item_ids':[i for i in document['source_reading_order'] if i in allowed]}
+        for item in packet['neighbor_items']:
+            if item['item_id'].startswith('#/tables/') and not item['text']:
+                item['text']=(table_texts or {}).get(item['item_id'],'')
         # Core joined content preserves table rendering from the existing B1
         # artifact. Neighboring tables need canonical rendering supplied by A.
         if any(not i['text'] for i in packet['items']): packet['content'] = chunk['content']
         if any(i['item_id'].startswith('#/tables/') and not i['text'] for i in packet['neighbor_items']):
-            raise ValueError('Neighbor table requires canonical Stage A table content; refusing to omit it.')
+            raise MissingNeighborTableText('Neighbor table requires canonical Stage A table content; refusing to omit it.')
         packets.append(packet)
     return packets
 

@@ -17,7 +17,8 @@ from .topic_taxonomy import (VOCABULARY, PARENT_TOPICS, TAXONOMY_VERSION,
 from .llm import OpenCodeClient, LlmError, LlmResponse, MODEL_ROUTES
 from .tracing import atomic_json, current_trace, traced
 from .topic_passages import (build_passage_packets, validate_passage_classifications,
-                             revalidate_passage_rows, packet_hash)
+                             revalidate_passage_rows, packet_hash,
+                             canonical_table_context, MissingNeighborTableText)
 
 PIPELINE_LAYOUT = 'stage-b-v2'
 PROMPT_VERSION = 'b2-passage-classification-v1'
@@ -130,11 +131,16 @@ def batch_chunks(chunks, max_chunks=5, max_characters=24000):
 
 @traced('B2')
 def reflect_topics(chunks: ChunkArtifact, *,
-                   client: LlmClient | None = None, model='gpt-5.6-luna', reasoning_effort='high',
+                   conversion=None,
+                   client: LlmClient | None = None, model='deepseek-v4-flash', reasoning_effort='medium',
                    api_style=None, max_chunks=5, max_characters=24000, force=False,
                    max_concurrency=5, boundary_context_groups=1,
                    debug=False, run_id=None, trace_root='tmp/runs') -> TopicClassificationArtifact:
-    """Classify unchanged B1 source passages with verified evidence roles."""
+    """Classify source passages; default to DeepSeek V4 Flash/medium.
+
+    Explicit model/effort overrides remain available. These Stage B defaults
+    are independent of the shared OpenCode client's environment defaults.
+    """
     current_trace().event('pipeline_layout', {'pipeline_layout':PIPELINE_LAYOUT})
     if isinstance(max_concurrency, bool) or not isinstance(max_concurrency, int) or max_concurrency < 1:
         raise ValueError('max_concurrency must be a positive integer.')
@@ -154,7 +160,16 @@ def reflect_topics(chunks: ChunkArtifact, *,
         raise ValueError('Every approved topic must have exactly one definition.')
     definitions_hash = hashlib.sha256(
         json.dumps(definitions, sort_keys=True).encode()).hexdigest()
-    packets = build_passage_packets(document, boundary_context_groups=boundary_context_groups)
+    table_profile={}
+    try:
+        packets = build_passage_packets(document, boundary_context_groups=boundary_context_groups)
+    except MissingNeighborTableText:
+        if conversion is None: raise
+        table_texts,canonical_hash=canonical_table_context(document,conversion)
+        packets=build_passage_packets(document,boundary_context_groups=boundary_context_groups,
+                                      table_texts=table_texts)
+        table_profile={'neighbor_table_canonical_sha256':canonical_hash,
+                       'neighbor_table_renderer':'b1-native-table-v1'}
     profile = {'chunks_json_sha256':fingerprint,'pipeline_layout':PIPELINE_LAYOUT,
                'model':model,'reasoning_effort':reasoning_effort,'api_style':style,
                'prompt_version':PROMPT_VERSION,'schema_version':2,'taxonomy_version':TAXONOMY_VERSION,
@@ -162,7 +177,7 @@ def reflect_topics(chunks: ChunkArtifact, *,
                'prompt_sha256':hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest(),
                'topic_definitions_version':TOPIC_DEFINITIONS_VERSION,
                'topic_definitions_sha256':definitions_hash,
-               'max_chunks':max_chunks,'max_characters':max_characters}
+               'max_chunks':max_chunks,'max_characters':max_characters,**table_profile}
     profile_id = hashlib.sha256(json.dumps(profile,sort_keys=True).encode()).hexdigest()
     output_directory = chunks.chunks_json_path.parent / PIPELINE_LAYOUT
     checkpoints = output_directory / 'b2-checkpoints' / profile_id

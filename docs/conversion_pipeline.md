@@ -34,6 +34,23 @@ files and a valid schema-version-1 sidecar with the same source fingerprint;
 disabled mode requires three files and an explicitly disabled sidecar record.
 Production cache policy remains a separate decision.
 
+The composed `run_pipeline(..., reuse_cache=False)` API and workbench **Reuse
+cache** toggle implement explicit full reruns. Fresh invocations allocate a
+unique `tmp/executions/execution-*/` artifact tree (or the equivalent under an
+explicit generated root), so A runs through A4–A11 and B2 cannot read old
+checkpoints. All new artifacts remain in that tree; no existing cache is deleted
+or overwritten. Default `reuse_cache=True` retains the A3.1 shortcut and B2
+checkpoint reuse, but D still extracts rather than replaying an old result.
+This is an execution control, not a new numbered processing stage.
+
+Each top-level trace has its own `execution_id`; nested stages and concurrent
+calls inherit it. Events/debug metadata preserve the ID and analytics groups
+costs, calls and failures by execution as well as by run/model. Restarted runs
+cannot contaminate later calls with old failures. Workbench stage/batch progress
+uses the latest execution, with all historical events and snapshots retained.
+Legacy records without execution IDs remain readable. See the
+[execution-controls plan](superpowers/plans/2026-10-04-execution-controls.md).
+
 ## Conversion artifact contract
 
 The completed Stage A artifact contains four files by default, three with A10 disabled:
@@ -77,6 +94,19 @@ three tested models with both disabled than with only B2 disabled. This is
 single-document evidence, with size-bounded batch packing also changing;
 see the completed experiment in [build backlog](build_backlog.md). These observations motivate the A10-on default, but do not establish a
 corpus-wide accuracy improvement.
+A broader A10 on/off comparison completed on a new frozen set of 1,622
+human/AI-assisted reviewed passages across five documents, using only DeepSeek
+V4 Flash/medium, no heuristics and concurrency four. Source text/pages/container
+ancestry/chunk membership passed parity checks. Four exactly matching A10-on
+document results are reused without new paid calls; expanded 003 and all
+A10-off targets use separate outputs. F1 on/off was 85.85%/84.80%, with recall
+83.33%/81.52% and no-cache estimated costs $0.26429/$0.20716. Effects vary:
+010/011/057 improved with A10; 002 improved without it; 003 was nearly flat.
+Both independent audits passed, including all 234 exchanges and saved-label
+preservation. Keep A10-on provisionally; one sample per mode, changed packing
+and mixed human/AI references do not establish universal causality. A10's
+default and the diagram's implementation status are unchanged.
+Root: `tmp/runs/benchmark-golden-a10-deepseek-medium-20261003/`.
 
 Within A5, Docling's built-in heading-hierarchy inference is enabled for PDF
 conversion so the canonical export contains all structure Docling can recover.
@@ -165,6 +195,41 @@ documents. They persist only in `evaluations/ground_truth/`; no processing stage
 or purple LLM step reads them. Future evaluation compares completed independent
 model runs with human labels afterward. The annotation surface is outside the
 document-processing diagram; it does not change B1/B2/B3 contracts.
+The 2026-10-03 reviewed-golden evaluation reuses this classifier on a frozen
+reviewed-ID selection across five documents, with A10 enabled and no heuristic
+stage. An experiment-only packet selector retains unreviewed source as context;
+it exports no reference categories or review notes. Reference backups remain
+outside inference inputs, and the worker blocks reference-file reads. Offline
+scoring respects reviewed-topic coverage and includes saved Codex-assisted
+decisions as requested. This is an evaluation adapter, not a new processing
+component; it does not change the diagram's component IDs or status conventions.
+Both DeepSeek V4 Flash efforts completed on the frozen 1,033 passages:
+medium 86.71% micro-F1 versus xhigh 86.39%. The audit verified 188 source-only
+requests, matching source/reference identities and preserved saved decisions.
+Observed-cache estimates ($0.17661/$0.10834) are not controlled effort-cost
+comparisons: xhigh ran second with much more cached input. Full metrics,
+no-cache estimates and method caveats are saved in
+`tmp/runs/benchmark-golden-deepseek-v4-20261003/offline-evaluation/comparison.json`.
+A separate low-effort continuation uses the identical frozen source packets and
+reviewed-ID population at concurrency four. It remains an offline evaluation
+adapter, not a component change; results live under
+`tmp/runs/benchmark-golden-deepseek-v4-low-20261003/`. Reference labels stay
+outside inference and historical medium/xhigh artifacts are preserved.
+The continuation and low/medium Luna queue are now terminal. Completed full-set
+F1: DeepSeek medium 86.71%, xhigh 86.39%, low 84.86%; GPT-5.6 Luna medium
+82.19%. GPT-5.6 Luna low and GPT-6 Luna low/medium stopped on output-contract
+failures after bounded recovery, without partial accuracy rankings. All 541
+document exchanges passed source-only request/preservation audits; independent
+scoring and cache-read/write cost checks passed for completed settings.
+The comparison, partial-spend accounting and SQL-backed visual data are under
+`tmp/runs/benchmark-golden-luna-low-medium-20261003/offline-evaluation/`.
+Cache effects, retry overhead and differing JSON-output enforcement prevent
+causal model/effort claims. No production stage or diagram status changed.
+The annotation PDF preview overlays recorded Docling bounding boxes for the
+selected passage, with multi-page navigation and explicit unavailable-coordinate
+messages. Geometry is separate read-only preview metadata, excluded from the
+existing passage catalog hash and all model requests. This review enhancement
+does not add a pipeline component or change any stage's implementation status.
 Shared taxonomy v2 adds `contract_definitions` as a ninth top-level topic.
 Explicit definitions can also carry substantive labels. Human annotation
 coverage is per-topic: legacy reviews retain all saved decisions and leave the
@@ -173,7 +238,7 @@ lines change for this additive vocabulary update.
 
 `reflect_topics(chunks, *, ...)` is implemented. It sends up to five chunks
 per batch, bounded by 24,000 serialized packet characters (oversized packets
-run alone), using `gpt-5.6-luna` with high reasoning by default. Model,
+run alone), using `deepseek-v4-flash` with medium reasoning by default. Model,
 reasoning effort, and API style can be overridden. Source text, table content,
 heading context and bounded source neighbors reach the model.
 The `b2-passage-classification-v1` prompt uses shared, versioned topic definitions from
@@ -237,10 +302,13 @@ hashes prevent legacy checkpoint reuse. Implementation details are in the
 No new numbered processing stage or additional LLM pass is introduced.
 
 The shared paragraph/table source-item resolver is separately **deferred**.
-It will reuse canonical Stage A cells for precise B2 table context and human
-review without changing B1 or adding a table-processing stage. Until then,
-missing neighboring-table text is an explicit input error, not silently omitted
-context. Core tables retain B1's full joined rendering.
+The narrow neighboring-table handoff is now implemented: `reflect_topics(...,
+conversion=...)` renders missing neighbor text with B1's existing native table
+renderer after source/canonical-hash checks. Profiles bind that input, and
+`build_topic_map(..., conversion=...)` verifies the same packet construction.
+The runner supplies conversion to both. Missing/mismatched input still fails;
+B1 and its full joined core rendering remain unchanged. Text-only profiles keep
+their existing identity. This introduces no new numbered stage or model call.
 
 Stage C's shared `OpenCodeClient` implements explicit model routing, Responses,
 Chat Completions and Qwen Messages adapters, and the application User-Agent required by the
@@ -334,6 +402,24 @@ immutable AI draft, not live predictions; human decisions stay in ignored ground
 truth storage and never enter A/B/C/D inputs. Reference promotion and extraction
 accuracy scoring remain pending. See [review instructions](extraction_reference_drafts.md).
 
+The end-to-end evaluation freezes 97 provisional Codex facts across all eight
+golden sources and blocks inference workers from reading references. The fresh
+baseline under `tmp/runs/golden-e2e-20261005/` recorded eight B2 table-input
+failures before any paid call. A narrow canonical-table handoff now passes all
+eight preflights and is wired through B2/B3; the broader resolver stays deferred.
+Default DeepSeek recovery then reached C, where the documented Chat route
+returned HTTP 404 for 32 attempts with unknown usage/cost. A separate explicit
+GPT-5.6 Luna medium/high Responses variant finished under
+`tmp/runs/golden-e2e-luna-responses-20261006/`; only 011 reached D4 and matched 14
+provisional reference facts. Seven B2 output-contract failures left83 facts
+unassessed. The variant recorded 229 calls/$0.632514 estimated; 192 validated
+checkpoints remain reusable. Its inputs reuse
+copies of the fresh A/B1 artifacts, while classification/extraction calls and
+traces are new. Model defaults remain unchanged. The
+[completed evaluation report](evaluations/2026-10-06-golden-end-to-end.md) includes
+all costs, source/reference audits, error replay and limitations. No failed or
+partial output receives an accuracy score.
+
 The historical pending sleeve view and later abstract D1 are superseded by initial
 D1–D4 below. More specialists and broader extraction/evaluations remain later work.
 See the [design](superpowers/specs/2026-10-03-stage-d-extraction-design.md) and
@@ -374,7 +460,6 @@ full wording and context separation, canonical table cells, trace failures and
 immutable input tests. A source-only saved 011 smoke packaged 8 parties, 11
 facility/commitment and 8 interest groups (85 direct-evidence records) without
 paid calls or human-label reads; this is wiring evidence, not an accuracy claim.
-
 
 ### Human review surface
 
@@ -474,7 +559,7 @@ flowchart TD
     subgraph B_GROUP["B — Topic-map construction and evidence retrieval"]
         direction TB
         B1["B1 — Page-first chunks<br/>Preserve source IDs"]
-        B2["B2 — LLM classification<br/>Evidence + context groups"]
+        B2["B2 — LLM classification<br/>Evidence + canonical table context"]
         B3[B3 — Topic-to-passage map]
         B4[B4 — Retrieve approved topics]
         B5["B5 — Package evidence<br/>Original text + provenance"]
@@ -511,6 +596,8 @@ flowchart TD
     end
 
     A11 --> B1
+    A11 -->|Hash-bound table context| B2
+    A11 -->|Same canonical input for validation| B3
     A3_1 -->|Cached artifact: dev only| B1
     B3 -->|Composed runner: topic map ready| D1
     D2 -->|Approved topic IDs| B4

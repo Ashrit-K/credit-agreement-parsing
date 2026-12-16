@@ -8,7 +8,7 @@ from .chunk_validation import _validate_document
 from .topic_reflection import TopicClassificationArtifact, validate_classifications
 from .topic_taxonomy import TAXONOMY_VERSION, VOCABULARY
 from .tracing import atomic_json, traced, current_trace
-from .topic_passages import build_passage_packets, packet_hash, revalidate_passage_rows
+from .topic_passages import build_passage_packets, packet_hash, revalidate_passage_rows, canonical_table_context
 
 
 @dataclass(frozen=True, slots=True)
@@ -17,7 +17,7 @@ class TopicMapArtifact:
     topic_map_json_path: Path
 
 
-def build_topic_map_document(document, classifications):
+def build_topic_map_document(document, classifications, *, table_texts=None, canonical_table_sha256=None):
     """Validate evidence and index labels in B1 reading order without mutation."""
     _validate_document(document)
     version = classifications.get('schema_version')
@@ -29,8 +29,12 @@ def build_topic_map_document(document, classifications):
         raise ValueError('Topic map requires matching completed classifications.')
     if version == 2:
         profile = classifications.get('profile', {})
+        if profile.get('neighbor_table_canonical_sha256') is not None:
+            if profile['neighbor_table_canonical_sha256']!=canonical_table_sha256 or profile.get('neighbor_table_renderer')!='b1-native-table-v1':
+                raise ValueError('Topic map requires matching canonical neighbor-table input.')
         packets = build_passage_packets(document,
-                                        boundary_context_groups=profile.get('boundary_context_groups'))
+                                        boundary_context_groups=profile.get('boundary_context_groups'),
+                                        table_texts=table_texts)
         layout = classifications.get('pipeline_layout', profile.get('pipeline_layout'))
         if layout is None and 'proposed_topics' in classifications:
             # Historical packet hashes included saved proposals. No rules run.
@@ -77,6 +81,7 @@ def build_topic_map_document(document, classifications):
 
 @traced('B3')
 def build_topic_map(chunks: ChunkArtifact, classifications: TopicClassificationArtifact, *,
+                    conversion=None,
                     debug=False, run_id=None, trace_root='tmp/runs') -> TopicMapArtifact:
     current_trace().event('pipeline_layout', {'pipeline_layout':'stage-b-v2'})
     raw, classified_raw = chunks.chunks_json_path.read_bytes(), classifications.classifications_json_path.read_bytes()
@@ -84,7 +89,13 @@ def build_topic_map(chunks: ChunkArtifact, classifications: TopicClassificationA
     if (chunks.source_sha256 != classifications.source_sha256 or chunks.source_sha256 != doc.get('source_sha256')
         or classified.get('profile',{}).get('chunks_json_sha256') != hashlib.sha256(raw).hexdigest()):
         raise ValueError('Topic map input identity or B1 hash mismatch.')
-    result = build_topic_map_document(doc,classified)
+    table_texts,canonical_hash=None,None
+    if classified.get('profile',{}).get('neighbor_table_canonical_sha256') is not None:
+        if conversion is None:
+            raise ValueError('Topic map requires the classification canonical conversion input.')
+        table_texts,canonical_hash=canonical_table_context(doc,conversion)
+    result = build_topic_map_document(doc,classified,table_texts=table_texts,
+                                     canonical_table_sha256=canonical_hash)
     trace = current_trace()
     trace.snapshot('B3-input-artifacts', {'chunks':doc,'classifications':classified})
     filename = 'document.topic-passage-map.json' if result['schema_version'] == 2 else 'document.topic-map.json'

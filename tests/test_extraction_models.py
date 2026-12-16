@@ -114,7 +114,12 @@ def test_facility_requires_its_own_or_nested_source_evidence():
     assert validate(value)['facilities'][0]['amount']['value'] is None
 
 
-@pytest.mark.parametrize('role', ['borrower_parent', 'lender_parent', 'parent', 'subsidiary'])
+@pytest.mark.parametrize('role', [
+    'borrower_parent', 'lender_parent', 'parent', 'subsidiary',
+    'borrower_subsidiary', 'lender_subsidiary', 'borrower_child',
+    'parent_company', 'borrower_holding_company', 'Borrower Subsidiary',
+    'borrower-subsidiary',
+])
 def test_corporate_relationship_is_not_an_agreement_role(role):
     value = answer(); value['parties'][2]['roles'] = [role]
     with pytest.raises(ValueError, match='role'): validate(value)

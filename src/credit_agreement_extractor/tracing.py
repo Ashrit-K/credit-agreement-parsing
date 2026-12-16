@@ -55,13 +55,17 @@ class RunTrace:
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', run_id):
             raise ValueError('run_id must be a simple identifier, not a path.')
         self.run_id, self.debug = run_id, debug
+        # Top-level API invocations sharing a run folder are different executions.
+        # Nested calls and copied worker contexts inherit this same trace object.
+        self.execution_id = uuid4().hex
         self.directory = Path(root) / run_id
         self.directory.mkdir(parents=True, exist_ok=True)
 
     def event(self, name, data=None):
         # Append one compact metadata event; full text is never added implicitly.
         row = {'run_id':self.run_id, 'span_id':_SPAN.get(), 'event':name,
-               'time_unix':time.time(), **safe_data(_CONTEXT.get()), **safe_data(data or {})}
+               'time_unix':time.time(), **safe_data(_CONTEXT.get()), **safe_data(data or {}),
+               'execution_id': self.execution_id}
         # Multiple copied contexts (or RunTrace instances sharing a run folder)
         # may append concurrently. Keep each complete line and flush together.
         with _EVENT_WRITE_LOCK:
@@ -78,6 +82,7 @@ class RunTrace:
                        ('stage', 'source_sha256', 'batch_id', 'attempt', 'attempt_id')
                        if key in context},
                     'run_id': self.run_id, 'span_id': _SPAN.get(),
+                    'execution_id': self.execution_id,
                 })
             atomic_json(self.directory / 'debug' / f'{name}-{uuid4().hex}.json', captured)
 
@@ -155,9 +160,14 @@ def summarize_run(run_id: str, *, trace_root='tmp/runs', debug=False):
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', run_id): raise ValueError('Invalid run_id.')
     events = [json.loads(line) for line in (Path(trace_root)/run_id/'events.jsonl').read_text().splitlines() if line]
     calls = [e for e in events if e.get('event') == 'llm_attempt']
-    failed_spans = {e['span_id'] for e in events if e.get('event')=='stage_finished'
+    failed_spans = {(e.get('execution_id', 'legacy'), e['span_id'])
+                    for e in events if e.get('event')=='stage_finished'
                     and e.get('stage')=='C' and e.get('status')=='failed' and e.get('span_id')}
-    failed_batches = {(e.get('source_sha256'),e.get('batch_id'),e.get('attempt'))
+    def attempt_key(e):
+        return (e.get('execution_id', 'legacy'), e.get('source_sha256'),
+                e.get('batch_id'), e.get('attempt'), e.get('attempt_id'))
+
+    failed_batches = {attempt_key(e)
                       for e in events if e.get('event')=='batch_failed'}
 
     def token_count(row, field):
@@ -165,8 +175,9 @@ def summarize_run(run_id: str, *, trace_root='tmp/runs', debug=False):
         return value if isinstance(value,int) and not isinstance(value,bool) and value>=0 else None
 
     def failed(row):
-        return (row.get('status')=='failed' or row.get('span_id') in failed_spans
-                or (row.get('source_sha256'),row.get('batch_id'),row.get('attempt')) in failed_batches)
+        return (row.get('status')=='failed'
+                or (row.get('execution_id', 'legacy'), row.get('span_id')) in failed_spans
+                or attempt_key(row) in failed_batches)
 
     def aggregate(rows):
         usage_missing = sum(token_count(r,'input_tokens') is None
@@ -187,9 +198,10 @@ def summarize_run(run_id: str, *, trace_root='tmp/runs', debug=False):
                 'estimated_cost_requests':sum(r.get('cost',{}).get('kind')=='estimated' for r in rows),
                 'total_request_latency_seconds':sum(r.get('latency_seconds',0) for r in rows)}
     result = {'run_id':run_id, **aggregate(calls)}
-    for field in ('model','stage','source_sha256'):
-        keys = sorted({r.get(field,'unknown') for r in calls})
-        result['by_'+field] = {key:aggregate([r for r in calls if r.get(field,'unknown')==key]) for key in keys}
+    for field in ('model','stage','source_sha256', 'execution_id'):
+        fallback = 'legacy' if field == 'execution_id' else 'unknown'
+        keys = sorted({r.get(field, fallback) for r in calls})
+        result['by_'+field] = {key:aggregate([r for r in calls if r.get(field, fallback)==key]) for key in keys}
     if debug: atomic_json(Path(trace_root)/run_id/'summary.json',result)
     return result
 

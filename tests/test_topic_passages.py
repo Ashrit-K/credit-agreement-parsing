@@ -135,6 +135,20 @@ def test_table_core_rendering_preserved_and_missing_neighbor_table_is_explicit()
         passages.build_passage_packets(doc,boundary_context_groups=2)
 
 
+def test_supplied_table_text_only_fills_neighbor_without_mutating_core():
+    doc=source(); table=doc['chunks'][0]['items'][0]
+    table.update(item_id='#/tables/0',text='',original_text='')
+    doc['chunks'][0]['item_ids'][0]='#/tables/0'; doc['source_reading_order'][0]='#/tables/0'
+    doc['chunks'][0]['content']='Rate\tMargin\nSOFR\t3%\nInterest is'
+    before=copy.deepcopy(doc)
+    packets=passages.build_passage_packets(doc,boundary_context_groups=2,
+                                           table_texts={'#/tables/0':'Rate\tMargin\nSOFR\t3%'})
+    assert packets[0]['content']==doc['chunks'][0]['content']
+    assert packets[0]['items'][0]['text']==''
+    assert packets[1]['neighbor_items'][0]['text']=='Rate\tMargin\nSOFR\t3%'
+    assert doc==before
+
+
 @pytest.mark.parametrize('extra_at', ['response','row','topic','missing_context'])
 def test_model_contract_is_strict_at_every_level(extra_at):
     doc = source(); packets = passages.build_passage_packets(doc)[1:]

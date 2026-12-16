@@ -21,7 +21,8 @@ from .workbench_data import (SNAPSHOT, checked_path, project_batches, project_st
 
 DEFAULTS = {'model':'deepseek-v4-pro', 'reasoning_effort':'high',
             'classification_model':'deepseek-v4-flash',
-            'classification_reasoning_effort':'medium', 'use_hierarchy':True, 'debug':True}
+            'classification_reasoning_effort':'medium', 'use_hierarchy':True,
+            'reuse_cache':True, 'debug':True}
 ID = re.compile(r'[A-Za-z0-9_-]{1,100}')
 
 
@@ -181,7 +182,7 @@ class Workbench:
             raise ValueError('A registered PDF is required')
         path = self.source_path(document_id)
         options = {**DEFAULTS, **{k:v for k,v in settings.items() if k in DEFAULTS}}
-        for field in ('use_hierarchy','debug'):
+        for field in ('use_hierarchy','reuse_cache','debug'):
             if not isinstance(options[field],bool):
                 raise ValueError('Boolean setting required')
         for field in ('model','classification_model'):

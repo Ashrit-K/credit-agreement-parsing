@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "observed_date": "2026-10-01",
+  "source": "https://opencode.ai/console/wrk_01KGQ55PD4PAB8XGT92JWC00BE/models",
+  "capture_method": "Signed-in Safari accessibility table; no workspace settings changed",
+  "currency": "USD",
+  "unit": "per 1000000 tokens",
+  "precision_note": "Workspace UI displays two decimal places. These are observed displayed rates, not unrounded billing rates. No context-size tiers were displayed. Estimates are not invoices.",
+  "models": {
+    "gpt-6-luna": {"input_per_million": 0.10, "output_per_million": 0.50, "cached_input_per_million": 0.01, "cache_write_per_million": 0.13, "enabled": true},
+    "gpt-5.6-luna": {"input_per_million": 0.20, "output_per_million": 1.20, "cached_input_per_million": 0.02, "cache_write_per_million": 0.25, "enabled": true},
+    "deepseek-v4-flash": {"input_per_million": 0.14, "output_per_million": 0.28, "cached_input_per_million": 0.03, "cache_write_per_million": null, "enabled": true},
+    "deepseek-v4.1-flash": {"input_per_million": 0.30, "output_per_million": 1.20, "cached_input_per_million": 0.01, "cache_write_per_million": null, "enabled": true},
+    "qwen3.8-flash": {"input_per_million": 0.15, "output_per_million": 0.47, "cached_input_per_million": 0.02, "cache_write_per_million": 0.20, "enabled": true}
+  }
+}

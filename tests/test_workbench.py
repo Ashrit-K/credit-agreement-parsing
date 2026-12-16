@@ -26,6 +26,40 @@ def wait_job(w, run_id):
     pytest.fail('worker did not finish')
 
 
+def test_workbench_accepts_and_forwards_fresh_run_option(project):
+    calls = []
+    def pipeline(*args, **kwargs):
+        calls.append(kwargs); return {}
+    w = Workbench(project, pipeline=pipeline)
+    try:
+        job = w.start_job({'document_id':'011_credit_agreement.pdf', 'reuse_cache':False})
+        assert wait_job(w, job['run_id'])['job']['status'] == 'completed'
+        assert calls[0]['reuse_cache'] is False
+        with pytest.raises(ValueError, match='Boolean'):
+            w.start_job({'document_id':'011_credit_agreement.pdf', 'reuse_cache':'false'})
+    finally:
+        w.close()
+
+
+def test_stage_projection_does_not_inherit_failure_from_previous_execution():
+    from credit_agreement_extractor.workbench_data import project_stages
+    rows = [dict(event='stage_started',stage='A8',span_id='old-a',execution_id='old'),
+            dict(event='stage_started',stage='B2',span_id='old',execution_id='old'),
+            dict(event='stage_finished',stage='B2',span_id='old',execution_id='old',status='failed'),
+            dict(event='stage_started',stage='B2',span_id='new',execution_id='new'),
+            dict(event='stage_finished',stage='B2',span_id='new',execution_id='new',status='completed')]
+    assert project_stages(rows, {'status':'completed'})['B2']['status'] == 'completed'
+    assert project_stages(rows, {'status':'completed'})['A8']['status'] == 'waiting'
+
+
+def test_batch_projection_excludes_old_execution_batches():
+    from credit_agreement_extractor.workbench_data import project_batches
+    rows = [dict(event='batch_failed',stage='B2',batch_id='old',execution_id='first'),
+            dict(event='batch_validated',stage='B2',batch_id='new',execution_id='second')]
+    result = project_batches(rows)
+    assert result['failed'] == 0 and result['completed'] == 1
+
+
 def test_defaults_result_durability_and_source_immutability(project):
     calls = []
     def pipeline(path, **kwargs):

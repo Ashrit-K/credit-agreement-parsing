@@ -58,7 +58,18 @@ def snapshot_metadata(directory: Path) -> list[dict]:
     return result
 
 
+def _latest_execution_events(events):
+    # Restarted executions may share a run folder. Old unfinished or failed
+    # spans must not describe the current execution; raw history remains intact.
+    latest = next((row['execution_id'] for row in reversed(events)
+                   if row.get('execution_id')), None)
+    if latest is not None:
+        return [row for row in events if row.get('execution_id') == latest]
+    return events
+
+
 def project_stages(events, job):
+    events = _latest_execution_events(events)
     stages = {stage:{'status':'unrecorded' if job is None or job.get('status')=='historical' else 'waiting',
                      'active_spans':[], 'events':[]} for stage in STAGES}
     for row in events:
@@ -96,7 +107,7 @@ def project_stages(events, job):
 
 def project_batches(events):
     batches = {}
-    for row in events:
+    for row in _latest_execution_events(events):
         name, batch = row.get('event'), row.get('batch_id')
         if row.get('stage') != 'B2' or not batch or name not in ('batch_attempt','batch_validated','batch_reused','batch_failed'):
             continue

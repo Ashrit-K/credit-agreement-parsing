@@ -5,6 +5,7 @@ source item was supplied, not that it logically establishes the model's claim.
 Keep these boundaries explicit when evaluating extraction quality.
 """
 from decimal import Decimal
+import re
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
@@ -33,7 +34,11 @@ class CitedRecord(StrictRecord):
 class PartyRecord(CitedRecord):
     party_id: Text
     name: Text
-    roles: list[Text]
+    roles: list[Text] = Field(description=(
+        'Agreement roles only, such as borrower, lender, agent or guarantor. '
+        'Corporate parent/child links belong only in relationships; never use '
+        'borrower_subsidiary, borrower_parent or other corporate relationship roles.'
+    ))
     status: Literal['supported', 'uncertain']
 
 
@@ -171,10 +176,17 @@ def validate_extraction(payload: dict, allowed_ids: set[str]) -> dict:
         party.roles = ['_'.join(role.strip().casefold().split()) for role in party.roles]
         if len(party.roles) != len(set(party.roles)):
             raise ValueError('Duplicate agreement roles.')
-        if any(role.strip().casefold().replace(' ', '_') in
-               {'borrower_parent', 'lender_parent', 'parent', 'child', 'subsidiary', 'holding_company'}
-               for role in party.roles):
-            raise ValueError('Corporate parent-child relationships are not agreement roles.')
+        for role in party.roles:
+            # Inspect whole tokens, including compound labels: the old exact
+            # denylist missed "borrower_subsidiary". Keep agreement roles open
+            # rather than introducing an unapproved closed role vocabulary.
+            tokens = re.split(r'[_\s-]+', role)
+            corporate_role = bool({'parent', 'child', 'subsidiary'} & set(tokens))
+            corporate_role |= any(pair == ('holding', 'company')
+                                  for pair in zip(tokens, tokens[1:]))
+            if corporate_role:
+                raise ValueError('Corporate parent-child relationships are not agreement roles; '
+                                 'use relationships with parent_party_id and child_party_id.')
 
     children = {p: [] for p in parties}
     seen_links = set()
