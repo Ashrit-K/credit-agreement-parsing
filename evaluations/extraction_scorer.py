@@ -49,11 +49,13 @@ def _extract_numbers(value: Any) -> list[float]:
         for v in value.values():
             nums.extend(_extract_numbers(v))
     elif isinstance(value, str):
-        for match in re.finditer(r'(?<!\w)(\d+(?:,\d{3})*(?:\.\d+)?)\s*(%|million|m|billion|b)?\b', value, re.I):
+        for match in re.finditer(r'(?<!\w)(\d+(?:,\d{3})*(?:\.\d+)?)\s*(%|(?:bps|basis\s+points?|million|m|billion|b)(?!\w))?', value, re.I):
             raw = float(match.group(1).replace(',', ''))
-            unit = (match.group(2) or '').casefold()
+            unit = re.sub(r'\s+', ' ', (match.group(2) or '').casefold()).strip()
             if unit == '%':
                 nums.append(raw / 100.0)
+            elif unit in ('bps', 'basis point', 'basis points'):
+                nums.append(raw / 10_000.0)
             elif unit in ('million', 'm'):
                 nums.append(raw * 1_000_000.0)
             elif unit in ('billion', 'b'):
@@ -153,14 +155,18 @@ def score_fact(fact: dict, result: dict) -> dict:
         exp_nums = [n for n in _extract_numbers(proposed) if n >= 1000]
         facilities = result.get('facilities', [])
         all_amounts = []
+        facility_amounts = []
         for fac in facilities:
             amt = (fac.get('amount') or {}).get('value')
             if isinstance(amt, (int, float)) and not isinstance(amt, bool):
                 all_amounts.append(float(amt))
+                facility_amounts.append(float(amt))
             for comm in fac.get('lender_commitments', []):
                 c_amt = comm.get('amount')
                 if isinstance(c_amt, (int, float)) and not isinstance(c_amt, bool):
                     all_amounts.append(float(c_amt))
+        if len(facility_amounts) >= 2:
+            all_amounts.append(sum(facility_amounts))
         if not exp_nums:
             return {'fact_id': fact_id, 'field': field, 'status': 'unresolved', 'reason': 'No numeric facility amount in reference.'}
         hits = sum(1 for en in exp_nums if any(_num_close(en, ca) for ca in all_amounts))
@@ -201,6 +207,10 @@ def score_fact(fact: dict, result: dict) -> dict:
                 v = calc.get(k)
                 if isinstance(v, (int, float)) and not isinstance(v, bool):
                     cand_rates.append(float(v))
+            for text_field in ('formula', 'conditions', 'pik_terms'):
+                txt = row.get(text_field)
+                if isinstance(txt, str) and txt:
+                    cand_rates.extend(n for n in _extract_numbers(txt) if 0 <= n < 1.0)
             cand_texts.append(_norm_text(json.dumps(row, ensure_ascii=False)))
         joined_text = ' '.join(cand_texts)
 

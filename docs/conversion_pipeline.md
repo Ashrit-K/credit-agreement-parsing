@@ -530,10 +530,21 @@ Status and cognitive work use separate visual signals:
 
 A10, A11, and B1 are implemented and tested. Their boxes and the A11-to-B1
 connection are solid. B1-to-B2-to-B3 is solid; B2 is purple because it
-uses an LLM. B3-to-B4-to-B5 is solid after retrieval/packaging acceptance checks.
-Initial D1–D4 and the composed readiness/tool connections are solid after acceptance.
-D2 is purple because it calls the LLM; fixed D1/D3/D4 use implemented green boxes.
-Shared C1–C6 transport is implemented and tested.
+uses an LLM (`deepseek-v4.1-flash` default, `b2-passage-classification-v2`,
+strict `json_schema`, validation-feedback retry). B3-to-B4-to-B5 is solid.
+Stage E (`E1`, `E1.1`, `E2`, `E3`) is implemented and tested: `E1` is solid
+purple (batched LLM defined-term indexing using `deepseek-v4.1-flash`), while
+`E1.1`, `E2`, and `E3` are solid green deterministic validation, matching, and
+bounded on-demand lookup. Full 4-specialist Stage D (`D1–D4`: `core_terms`,
+`maturity_repayment`, `covenants`, `security_defaults`) is implemented and
+tested; `D2` is solid purple (`deepseek-v4-pro`/high default) and `D1`/`D3`/`D4`
+are solid green. Shared `C1–C6` transport is implemented with protocol-aware
+OpenCode inference URLs (`https://opencode.ai/inference/openai/v1` and
+`/anthropic/v1`), strict `json_schema` enforcement (wire `pattern`-stripping
+with full Python Pydantic checks), `300s`/`32768` defaults, and `2026-12-16`
+dated DeepSeek catalog pricing. CLI entry point: `uv run credit-extract` or
+`uv run python -m credit_agreement_extractor`. See the
+[2026-12-16 full-architecture evaluation](evaluations/2026-12-16-golden-full-architecture.md).
 
 ```mermaid
 flowchart TD
@@ -584,12 +595,23 @@ flowchart TD
         C3 --> C6
     end
 
-    subgraph D_GROUP["D — Orchestrated credit-term extraction"]
+    subgraph E_GROUP["E — Contract definitions index and bounded lookup"]
         direction TB
-        D1["D1 — Orchestrator<br/>Validate job · coordinate"]
-        D2["D2 — One specialist<br/>Parties · facilities · interest"]
-        D3["D3 — Validate<br/>Citations · IDs · rates"]
-        D4["D4 — Persist result<br/>Return document JSON"]
+        E1["E1 — Identify defined terms<br/>DeepSeek V4.1 Flash · strict JSON"]
+        E1_1["E1.1 — Validate + save index<br/>Original B5 wording + provenance"]
+        E2["E2 — Match relevant definitions<br/>Boundary match + 1-hop cross-refs"]
+        E3["E3 — Bounded on-demand lookup<br/>Original text or explicit not_found"]
+        E1 --> E1_1
+        E1_1 --> E2
+        E1_1 --> E3
+    end
+
+    subgraph D_GROUP["D — Orchestrated 4-specialist credit-term extraction"]
+        direction TB
+        D1["D1 — Orchestrator<br/>Validate job · core first · parallel secondary"]
+        D2["D2 — Four bounded specialists<br/>Core · Maturity/Repay · Covenants · Security/Defaults"]
+        D3["D3 — Validate<br/>Citations · IDs · cross-refs · Decimal rates"]
+        D4["D4 — Persist result<br/>Return complete document JSON"]
         D1 --> D2
         D2 --> D3
         D3 --> D4
@@ -600,6 +622,11 @@ flowchart TD
     A11 -->|Same canonical input for validation| B3
     A3_1 -->|Cached artifact: dev only| B1
     B3 -->|Composed runner: topic map ready| D1
+    B5 -->|contract_definitions| E1
+    B5 -->|Substantive clauses| E2
+    E2 -->|Relevant definitions + catalog| D2
+    D2 -->|Bounded need_definitions| E3
+    E3 -->|Original definitions or not_found| D2
     D2 -->|Approved topic IDs| B4
     B5 -->|Evidence packet| D2
 
@@ -610,8 +637,8 @@ flowchart TD
     classDef cognitivePending fill:#ede9fe,stroke:#7c3aed,stroke-width:2px,stroke-dasharray:6 4,color:#1f2937;
 
     class A1,A2,A3,A3_1,A4,A5,A6,A7,A8,A9,A10,A11 implemented;
-    class B1,B3,B4,B5,C1,C2,C3,C4,C5,C6 implemented;
-    class B2 cognitiveImplemented;
+    class B1,B3,B4,B5,C1,C2,C3,C4,C5,C6,E1_1,E2,E3 implemented;
+    class B2,E1 cognitiveImplemented;
     class D1,D3,D4 implemented;
     class D2 cognitiveImplemented;
 ```

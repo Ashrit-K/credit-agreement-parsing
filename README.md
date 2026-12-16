@@ -5,12 +5,15 @@ evidence-backed JSON. The target output covers parties, interest terms,
 maturity and extension provisions, covenants, repayment terms, call protection,
 and other material agreement terms.
 
-The project is under active development. Conversion, page-first chunks, topic
-classification/mapping, retrieval and initial Stage D extraction are operational.
-Stage D covers parties, facility amounts and interest/fees; legal accuracy still
-requires human-reviewed extraction evaluations. The legacy
-`extract_parties()` function intentionally returns `not_implemented` rather
-than inventing borrower or lender data.
+The project implements the full staged architecture: local Docling conversion
+(Stage A), page-first chunking and LLM topic classification/retrieval (Stage B),
+contract definitions indexing and bounded lookup (Stage E), and 4-specialist
+evidence-backed credit-term extraction (Stage D) covering parties, corporate
+relationships, facility amounts/commitments, interest/fees, maturity/extension,
+repayment/amortization, call protection, covenants, guarantees/security, and
+defaults/remedies. Legal accuracy still requires human-reviewed extraction
+evaluations; the legacy `extract_parties()` scaffold intentionally returns
+`not_implemented`.
 
 ## Pipeline at a glance
 
@@ -18,82 +21,67 @@ than inventing borrower or lender data.
 flowchart TD
     Input["Credit agreement"] --> A["A · Read and prepare the agreement"]
     A --> B["B · Organize clauses by topic"]
-    B --> D["D · Extract and check key agreement terms"]
-    D --> Output["Results with supporting evidence"]
+    B --> E["E · Index & match agreement definitions"]
+    E --> D["D · Extract & validate all term families (4 specialists)"]
+    B --> D
+    D --> Output["Cited structured JSON"]
 
     classDef implemented fill:#e8f5e9,stroke:#388e3c,color:#16351b;
     classDef cognitive fill:#ede9fe,stroke:#7c3aed,color:#352060;
     class Input,A,Output implemented;
-    class B,D cognitive;
+    class B,E,D cognitive;
 ```
 
 Solid lines show implemented flow; purple stages contain LLM calls using the
-shared **Stage C** interface. Extraction covers parties, facility amounts and
-interest/fees. Every stage records traces; debug mode saves inputs and outputs.
-See the [detailed pipeline](docs/conversion_pipeline.md) for individual steps.
+shared **Stage C** OpenCode interface (`deepseek-v4.1-flash` for B2/E1 and
+`deepseek-v4-pro` for Stage D by default). Every stage records traces; debug mode
+saves inputs and outputs. See the [detailed pipeline](docs/conversion_pipeline.md)
+for individual steps.
 
-## Proposed — for consideration
+### Contract definitions (Stage E: E1–E3)
 
-### Use the agreement's definitions
-
-For consideration — not yet built or finalized. Use the agreement's own
-definitions to interpret its terms: provide relevant definitions first, then
-look up more when needed. Today, definitions are included with the supporting
-passages, but additional lookups are not available. E labels are provisional.
-
-```mermaid
-flowchart TD
-    B5["B5 · Relevant agreement passages"]
-    E1["E1 · Identify the agreement's defined terms"]
-    V["E1.1 · Check and save definitions"]
-    E2["E2 · Find relevant definitions"]
-    E3["E3 · Look up additional definitions"]
-    D2["D2 · Extract terms using the definitions"]
-
-    B5 -. "Where terms are defined" .-> E1
-    E1 -.-> V
-    V -.-> E2
-    B5 -. "Clauses being reviewed" .-> E2
-    E2 -. "Clauses and relevant definitions" .-> D2
-    V -.-> E3
-    D2 -. "Need another definition?" .-> E3
-    E3 -. "Definition and source, or not found" .-> D2
-
-    classDef implemented fill:#e8f5e9,stroke:#388e3c,color:#16351b;
-    classDef pending fill:#f3f4f6,stroke:#6b7280,color:#222,stroke-dasharray:6 4;
-    classDef cognitivePending fill:#ede9fe,stroke:#7c3aed,color:#352060,stroke-dasharray:6 4;
-    class B5 implemented;
-    class V,E2,E3 pending;
-    class E1,D2 cognitivePending;
-```
-
-Dashed lines show proposed work; purple boxes involve AI. Extraction already
-exists, but these definition lookups are new. Keep the agreement's original
-wording and supporting sources, limit repeat lookups, and flag missing
-definitions rather than guess their meaning.
+Implemented in `definitions.py` and wired into Stage D by default (`use_definitions=True`):
+`E1` indexes defined terms from `contract_definitions` passages once per document
+(batched, checkpointed, cached), `E1.1` validates citations and attaches original
+B5 wording, `E2` deterministically matches relevant definitions (+ 1-hop
+cross-references) to each specialist's clauses, and `E3` supports bounded
+on-demand lookups while flagging missing definitions (`not_found`) rather than
+guessing their meaning.
 
 ## Current status
 
 | Area | Status |
 | --- | --- |
-| PDF, HTML, and HTM intake | Implemented and tested |
-| Local PDF OCR with English RapidOCR | Implemented and tested |
-| Gzip-wrapped SEC HTML handling | Implemented and tested |
-| Canonical Docling JSON, readable Markdown, and manifest | Implemented and tested |
-| Docling PDF heading-hierarchy inference | Implemented and tested |
-| Hierarchy sidecar transformation | Implemented and tested (`A10`); optional, default on |
-| Sidecar persistence and final Stage A artifact | Implemented and tested (`A11`) |
+| PDF, HTML, and HTM intake + RapidOCR + gzip SEC HTML | Implemented and tested (`A1–A9`) |
+| Docling PDF heading-hierarchy inference + optional A10 sidecar | Implemented and tested (`A5`, `A10`, `A11`) |
 | Page-first provenance-preserving chunks | Implemented and tested (`B1`) |
-| LLM passage classification and provenance-preserving topic map | Implemented and tested (`B2`, `B3`) |
-| Evidence retrieval and bundle assembly | Implemented (`B4`, `B5`) |
-| Shared OpenCode LLM interface | Implemented and tested (`Stage C`; Responses, Chat and Qwen Messages tiny-live checked) |
-| Local telemetry and opt-in detailed debug capture | Implemented; Phoenix deferred |
-| Parties, facility amounts and interest/fees | Implemented (`D1–D4`); source-cited JSON, bounded specialist and validation |
+| LLM passage classification, topic map, retrieval & evidence packaging | Implemented and tested (`B2–B5`; `deepseek-v4.1-flash`, strict JSON Schema, retry feedback) |
+| Contract definitions index, matching & bounded lookup | Implemented and tested (`E1`, `E1.1`, `E2`, `E3`) |
+| Shared OpenCode LLM interface | Implemented and tested (`Stage C`; protocol-aware `/inference/openai/v1` & `/anthropic/v1`, strict `json_schema`, `300s`/`32768` defaults) |
+| Full 4-specialist credit-term extraction | Implemented and tested (`D1–D4`: `core_terms`, `maturity_repayment`, `covenants`, `security_defaults`) |
+| CLI (`credit-extract`), local workbench (`:60900`), reviewer & annotation UIs | Implemented and tested |
+| Automated offline provisional field-level scorer | Implemented and tested (`evaluations/extraction_scorer.py`) |
 
 The authoritative numbered architecture, Mermaid diagram, and implementation
 status live in [`docs/conversion_pipeline.md`](docs/conversion_pipeline.md).
-Agreed but unfinished work is tracked in
-[`docs/build_backlog.md`](docs/build_backlog.md).
+Tracked work and verification evidence live in [`docs/build_backlog.md`](docs/build_backlog.md).
+The latest full-architecture DeepSeek evaluation is recorded in
+[`docs/evaluations/2026-12-16-golden-full-architecture.md`](docs/evaluations/2026-12-16-golden-full-architecture.md)
+(3/8 completed full A→B→E→D with 33/33 = 100.0% provisional strict match before
+OpenCode HTTP 402; all B2/E1 checkpoints preserved for resumption).
+
+## CLI usage
+
+```bash
+uv run credit-extract raw_documents/pdf/011_credit_agreement.pdf -o out/011.json --summary
+# Or invoke as a module:
+uv run python -m credit_agreement_extractor raw_documents/pdf/011_credit_agreement.pdf \
+  --specialists core_terms,maturity_repayment,covenants,security_defaults --debug
+```
+
+Supports `--model`, `--reasoning-effort`, `--classification-model`, `--classification-effort`,
+`--specialists`, `--no-hierarchy`, `--no-definitions`, `--fresh`, `--debug`, `--run-id`,
+`--trace-root`, `--generated-root`, `-o/--output`, and `--summary`.
 
 ## Extract credit terms
 

@@ -71,3 +71,22 @@ def test_redacted_rate_not_fabricated_and_pipeline_failed_separated(tmp_path):
     assert report['pooled']['counts']['pipeline_failed'] == 1
     assert report['pooled']['strict_agreement'] == 1.0
     assert (out_dir / 'scores.json').is_file() and (out_dir / 'report.md').is_file()
+
+
+def test_multi_tranche_sum_and_bps_pricing_grid_match():
+    res = {
+        'parties': [], 'relationships': [],
+        'facilities': [
+            {'facility_id': 'f1', 'amount': {'value': 25_000_000, 'status': 'supported'}, 'lender_commitments': []},
+            {'facility_id': 'f2', 'amount': {'value': 25_000_000, 'status': 'supported'}, 'lender_commitments': []},
+        ],
+        'interest': [{
+            'facility_id': 'f2', 'margin_rate': None, 'benchmark_floor_rate': 0.0,
+            'formula': 'Term SOFR + 0.10%, floored at 0%.',
+            'conditions': 'Margin grid: >=350% = 130 bps; 325-350% = 180 bps; <325% = 215 bps.',
+            'total_rate': {'value': None, 'status': 'missing_inputs'},
+        }],
+    }
+    assert score_fact({'fact_id': 'T1', 'field': 'facility.total_loan_amount', 'proposed_value': 'USD 50 million'}, res)['status'] == 'match'
+    assert score_fact({'fact_id': 'T2', 'field': 'interest.floating_margin_grid', 'proposed_value': '1.30%, 1.80%, 2.15%'}, res)['status'] == 'match'
+    assert score_fact({'fact_id': 'T3', 'field': 'interest.SOFR_adjustment_and_floor', 'proposed_value': '0.10% adjustment'}, res)['status'] == 'match'

@@ -77,9 +77,11 @@ For A10:
 - Treat broken references, malformed heading levels, and cycles as errors rather than warnings.
 
 B1, B2 and B3 are implemented. `reflect_topics(chunks, *, ...)` performs
-B2 LLM passage classification directly from B1 source chunks: DeepSeek V4 Flash/medium by default,
-up to five chunks/24,000 evidence characters per batch, verified item citations,
-bounded retries and hash/settings-keyed validated checkpoints. Current APIs remove
+B2 LLM passage classification directly from B1 source chunks: DeepSeek V4.1 Flash/medium by default
+(OpenCode retired `deepseek-v4-flash`), up to five chunks/24,000 evidence characters per batch,
+explicit `core_item_ids`, verified item citations, strict `json_schema` output,
+bounded retries with sanitized `validation_feedback` on attempt 2, and hash/settings-keyed
+validated checkpoints. Current APIs remove
 `classify_chunks`, `TopicSignalsArtifact`, phrase rules, signals inputs and `use_b2`.
 The shared versioned nine-topic vocabulary and subtopics remain in `topic_taxonomy.py`.
 Profiles/results and checkpoint identity declare `pipeline_layout='stage-b-v2'`;
@@ -140,40 +142,40 @@ unapproved whole-neighbor-chunk fallback. B1 and canonical Stage A stay unchange
 
 Stage C is a cross-cutting LLM interface, not a sequential document-processing stage. It routes OpenCode requests through explicit, tested model-to-API mappings. The agreed default is `gpt-5.6-luna` with medium reasoning, with call-time overrides for model, reasoning effort, and API style. Support Responses, Chat Completions and Qwen Messages adapters. Qwen Messages supports none/high; high maps explicitly to a 16,000-token thinking budget with a 32,768 total output cap. Reject unsupported Messages tiers. Responses/Chat accept xhigh without substitution; Claude support is not required. Every purple LLM box uses this shared transport contract with its own system prompt, evidence, and response schema; do not route document artifacts through C in the pipeline diagram.
 
-Stage C's `OpenCodeClient` is implemented. Responses/Luna/high was checked live;
-Chat Completions and Qwen Messages now have tiny live access checks at the
-requested high effort; GPT-5.6 Luna/xhigh also passed. Strip hidden thinking,
-reasoning text and signatures from provider debug snapshots. Normalize Messages
-cache buckets into total input usage without double charging. Use the explicit
-application User-Agent; the default Python client was blocked by Cloudflare.
-Do not silently substitute models. All public file/pipeline APIs support
-`debug`, `run_id`, and `trace_root`: local basic JSONL telemetry always persists;
-debug adds intermediate artifacts, prompts/responses, and sanitized validation
-diagnostics. Never capture keys, authorization headers, or hidden reasoning.
-`summarize_run()` provides local analytics. Estimates use dated gateway rates;
-unknown costs remain unknown. Phoenix is deferred, not a build dependency.
+Stage C's `OpenCodeClient` is implemented with protocol-aware OpenCode inference
+routing (`https://opencode.ai/inference/openai/v1` for Responses/Chat Completions
+and `/inference/anthropic/v1` for Messages while keeping `OpenCodeSettings.base_url`
+compatible), strict `json_schema` enforcement (stripping wire regex `pattern` for
+constrained decoders while retaining Python Pydantic validation), `300s`/`32768`
+defaults, and dated `2026-12-16` DeepSeek V4.1 Flash / V4 Pro catalog pricing.
 
-Stage D's initial fixed Python orchestrator is implemented through
-`extract_credit_terms(topic_map, chunks, *, conversion=None, ...)`. Only this
-entry accepts D jobs and returns document JSON. One bounded specialist covers
-parties, facility amounts and interest/fees, calling shared B4/B5 retrieval and C
-transport. No additional orchestration/resolver LLM or autonomous loop. Defaults
-are DeepSeek V4 Pro/high, independent of general Stage C defaults;
-model/effort/API-style overrides remain available. Parent-child
-links are separate from agreement roles; role casing/spacing is normalized.
-Preserve IDs, numeric fraction rates, stated rate periods, explicit unknowns and
-source citations. Typed Decimal calculations never execute free-text formulas.
-Validate every numeric total, citation and entity/facility reference; missing
-amounts cannot allow uncited facilities. Maximum two attempts; authentication,
-configuration and model/style substitutions fail without silent fallback.
-`run_pipeline(path, ...)` chains A/B1/B2/B3 and directly triggers D after B3
-success, with a `topic_map_ready` event. Standalone B3 never initiates extraction.
-Persist unique execution results under `tmp/stage_d/<source-sha256>/` and write
-the provenance manifest last; never overwrite successful historical runs.
-D1 orchestration, D2 specialist, D3 validation and D4 completion have basic/debug
-traces, original evidence/context, source lookup and sanitized retry diagnostics.
-The saved HTML reviewer exposes Stage D results and source evidence. Human extraction evals,
-new specialists and unbounded evidence broadening remain later work.
+Stage E (`definitions.py`: `E1`, `E1.1`, `E2`, `E3`) is implemented: `E1` indexes
+defined terms from `contract_definitions` passages once per document (`deepseek-v4.1-flash`,
+checkpointed/cached, zero-LLM fast path when empty), `E1.1` validates citations and
+attaches original B5 wording, `E2` matches relevant definitions (+ 1-hop cross-refs)
+to each specialist's clauses, and `E3` supports bounded on-demand lookup with explicit
+`not_found` flagging.
+
+Stage D's fixed Python orchestrator is implemented through
+`extract_credit_terms(topic_map, chunks, *, conversion=None, ...)` and the
+`credit-extract` CLI (`__main__.py`). Four bounded specialists cover the full mission:
+`core_terms` (parties, corporate links, facilities, interest/fees) runs first, then
+`maturity_repayment` (maturity/extension, repayment/amortization, call protection),
+`covenants` (financial, affirmative, negative, reporting), and `security_defaults`
+(guarantees/collateral, events of default/remedies) run in parallel with cross-referenced
+party/facility IDs, Stage E definitions, and strict D3 validation. Defaults are
+DeepSeek V4 Pro/high; `specialists=(...)` supports targeted subsets.
+
+The latest full-architecture evaluation is recorded in
+`docs/evaluations/2026-12-16-golden-full-architecture.md` (scored offline by
+`evaluations/extraction_scorer.py`): 3/8 golden documents (`011`, `057`, `010`)
+completed A→B→E→4-specialist D with 33/33 (100.0%) strict provisional agreement
+(`011`: 14/14, `057`: 8/8, `010`: 11/11) and 61–680 E1 definitions indexed before
+OpenCode returned HTTP 402 (balance exhausted) on `008`; all B2/E1 checkpoints
+(including `012`'s 213 E1 definitions) are preserved for resumption.
+
+The earlier eight-source end-to-end evaluation is preserved in
+`docs/evaluations/2026-10-06-golden-end-to-end.md`.
 
 ## Source Documents
 

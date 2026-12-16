@@ -51,7 +51,9 @@ payment timing and PIK terms. Preserve unresolved pricing grids in conditions.
 Set term_kind to interest or fee and preserve rate_period (e.g. per_month,
 per_annum or one_time); do not annualize rates or treat fees as loan interest.
 A total rate is supported only with a typed calculation and source proving all
-inputs apply. Otherwise leave value null and identify missing inputs. Never look
+inputs apply. Every non-null total_rate.value requires a typed calculation object whose
+margin_rate and benchmark_floor_rate exactly equal the interest record's margin_rate and
+benchmark_floor_rate. Otherwise leave value null and identify missing inputs. Never look
 up market rates. formula is readable text, not executable code.
 Do not repeat topic definitions or provide reasoning outside the JSON.
 """

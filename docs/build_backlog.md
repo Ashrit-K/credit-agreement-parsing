@@ -46,6 +46,12 @@ component IDs match the authoritative diagram in
 | Human review HTML | Implemented | Saved-run reviewer | Current A/B1–B5/C/D review and original historical stage labels, using actual saved source evidence and attempt identities. Local execution workbench now complements this read-only view. | Debug snapshots | [Simplification plan](superpowers/plans/2026-10-02-stage-b-simplification.md) |
 | Telemetry restart correlation | Implemented | Distinguish executions within one run ID | Correlate failures with exact execution/call/span across run restarts; retain historical logs and show current execution progress. | Local events | [Plan](superpowers/plans/2026-10-04-execution-controls.md) |
 | Fresh pipeline runs | Implemented | Explicit whole-pipeline cache bypass | `reuse_cache=False` rebuilds A through D under a unique generated execution directory, without deleting or overwriting previous caches. Dashboard exposes the same control. | Runner, workbench | [Plan](superpowers/plans/2026-10-04-execution-controls.md) |
+| C/B2 reliability | Implemented | OpenCode inference routing, strict json_schema & B2 feedback | Protocol-aware `/inference/openai/v1` and `/inference/anthropic/v1` routing, strict `json_schema` (wire `pattern`-stripping), `300s`/`32768` defaults, `deepseek-v4.1-flash` B2 default, explicit `core_item_ids`, and attempt-2 validation feedback. | Stage C, B2 | [2026-12-16 report](evaluations/2026-12-16-golden-full-architecture.md) |
+| E1–E3 | Implemented | Contract definitions index & bounded lookup | `build_definitions_index()` (`E1` batched LLM index + `E1.1` canonical B5 validation/cache), `select_relevant_definitions()` (`E2` boundary match + 1-hop cross-refs), and `lookup_definitions()` (`E3` bounded lookup + explicit `not_found`). | B4/B5, Stage C | [2026-12-16 report](evaluations/2026-12-16-golden-full-architecture.md) |
+| D2 multi-specialist | Implemented | Full-mission 4-specialist Stage D extraction | `core_terms` runs first for canonical party/facility IDs; `maturity_repayment`, `covenants`, and `security_defaults` run in parallel with Stage E definitions, strict Pydantic/cross-reference validation in D3, and workbench/review views. | Stage E, D1–D4 | [2026-12-16 report](evaluations/2026-12-16-golden-full-architecture.md) |
+| CLI entry point | Implemented | `credit-extract` / `python -m credit_agreement_extractor` | Standalone CLI running `run_pipeline()` with `-o`, `--model`, `--specialists`, `--fresh`, `--no-hierarchy`, `--no-definitions`, `--debug`, and `--summary`. | Runner, tracing | — |
+| Offline provisional scorer | Implemented | Deterministic field-level provisional scorer | `evaluations/extraction_scorer.py` scores completed extractions strictly offline against the frozen provisional Codex draft, handling multi-tranche totals, `bps` pricing grids, redacted non-fabrication, and `pipeline_failed` separation. | Stage D outputs | [2026-12-16 report](evaluations/2026-12-16-golden-full-architecture.md) |
+| Full-architecture 2026-12-16 eval | Implemented | Live DeepSeek full-architecture validation | 3/8 golden docs (`011`, `057`, `010`) completed A→B→E→4-specialist D before OpenCode HTTP 402 on `008`; 33/33 (100%) provisional strict matches; 61–680 E1 definitions indexed; B2/E1 checkpoints preserved for free resumption. | A–E, provisional ref | [2026-12-16 report](evaluations/2026-12-16-golden-full-architecture.md) |
 
 Current registry IDs use `stage-b-v2`. Historical unmarked runs and the
 verification evidence below retain old B2 heuristics, B3 classification and B4
@@ -56,6 +62,32 @@ Saved plans/reports remain history. The 011 ablations motivate this simplificati
 but do not prove a universal improvement or isolate stochastic/packing effects.
 
 ## Verification evidence
+
+### Full architecture completion — 2026-12-16
+
+- Fixed OpenCode transport routing (`https://opencode.ai/inference/openai/v1` and
+  `/inference/anthropic/v1`), updated B2 default from retired `deepseek-v4-flash`
+  to `deepseek-v4.1-flash`, added strict `json_schema` wire enforcement (stripping
+  regex `pattern` for constrained decoders while preserving Pydantic validation in
+  Python), added `core_item_ids` + attempt-2 `validation_feedback` to B2, and
+  enriched D3 validation diagnostics with exact offending record IDs.
+- Implemented Stage E (`definitions.py`: `E1`, `E1.1`, `E2`, `E3`) with zero-LLM
+  empty-definitions fast path, hash-keyed checkpoints/caching, 1-hop cross-ref
+  expansion, and bounded `E3` lookup wired into Stage D and workbench/review traces.
+- Expanded Stage D to 4 bounded specialists (`core_terms`, `maturity_repayment`,
+  `covenants`, `security_defaults`) coordinated by `D1` with concurrent secondary
+  execution, cross-referenced `facility_id`/`provider_party_ids` D3 checks, and
+  full workbench rendering across all 10 extraction sections.
+- Added `credit-extract` CLI (`__main__.py` + `pyproject.toml` script) and
+  deterministic offline provisional scorer (`evaluations/extraction_scorer.py`).
+- Live DeepSeek validation (`docs/evaluations/2026-12-16-golden-full-architecture.md`):
+  `011` (14/14, 61 E1 defs, 95 cited items), `057` (8/8, 680 E1 defs, 244 cited
+  items), and `010` (11/11, 161 E1 defs, 106 cited items) completed full A→B→E→D
+  with 33/33 (100.0%) strict provisional agreement and 0 B2 failures; `012` passed
+  100% B2 + E1 (213 defs) before a D3 calculation mismatch; `067` hit a transient
+  connection drop and `008` hit OpenCode HTTP 402 (balance exhausted), halting
+  `002`/`003` with all checkpoints preserved. `raw_documents/` and
+  `evaluations/ground_truth/` verified untouched.
 
 ### Fresh runs and execution correlation — 2026-10-04
 
