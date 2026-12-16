@@ -9,6 +9,9 @@ dependencies = [
     "pydantic-settings>=2,<3",
 ]
 
+[project.scripts]
+credit-extract = "credit_agreement_extractor.__main__:main"
+
 [dependency-groups]
 dev = [
     "pytest>=8,<9",
