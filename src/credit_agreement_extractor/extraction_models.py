@@ -290,3 +290,182 @@ def validate_extraction(payload: dict, allowed_ids: set[str]) -> dict:
                 f'(facility_id={interest.facility_id}, reported={interest.total_rate.value}).'
             )
     return result.model_dump(mode='json')
+
+
+# --- Specialist 2: Maturity, Repayment & Call Protection ---
+
+class MaturityRecord(CitedRecord):
+    facility_id: Text | None = None
+    stated_maturity_date: Text | None = None
+    maturity_formula: Text | None = None
+    extension_options: Text | None = None
+    termination_rights: Text | None = None
+    status: FactStatus
+
+
+class RepaymentRecord(CitedRecord):
+    facility_id: Text | None = None
+    repayment_kind: Literal[
+        'amortization', 'bullet', 'voluntary_prepayment',
+        'mandatory_prepayment', 'waterfall_application', 'other',
+    ]
+    schedule_summary: Text | None = None
+    amortization_rate_per_period: Number | None = None
+    amortization_period: Text | None = None
+    mandatory_prepayment_triggers: list[Text] = Field(default_factory=list)
+    status: FactStatus
+
+
+class CallProtectionRecord(CitedRecord):
+    facility_id: Text | None = None
+    protection_kind: Literal[
+        'non_call', 'make_whole', 'prepayment_premium',
+        'soft_call', 'exit_fee', 'other',
+    ]
+    premium_rate: Number | None = None
+    step_down_schedule: Text | None = None
+    window_description: Text | None = None
+    applies_to_triggers: list[Text] = Field(default_factory=list)
+    status: FactStatus
+
+
+class MaturityRepaymentOutput(StrictRecord):
+    maturity_terms: list[MaturityRecord]
+    repayment_terms: list[RepaymentRecord]
+    call_protection: list[CallProtectionRecord]
+    issues: list[Text]
+
+
+# --- Specialist 3: Covenants ---
+
+class CovenantRecord(CitedRecord):
+    covenant_id: Text
+    category: Literal['financial', 'affirmative', 'negative', 'reporting']
+    name: Text
+    metric: Text | None = None
+    comparator: Literal[
+        'max', 'min', 'equal', 'incurrence', 'prohibition', 'requirement', 'other',
+    ] | None = None
+    threshold_value: Number | None = None
+    threshold_unit: Text | None = None
+    threshold_schedule: Text | None = None
+    testing_frequency: Text | None = None
+    summary: Text
+    status: FactStatus
+
+
+class CovenantsOutput(StrictRecord):
+    covenants: list[CovenantRecord]
+    issues: list[Text]
+
+
+# --- Specialist 4: Guarantees, Security & Defaults ---
+
+class SecurityGuaranteeRecord(CitedRecord):
+    kind: Literal['guarantee', 'collateral', 'lien_priority', 'release_condition', 'other']
+    provider_party_ids: list[Text] = Field(default_factory=list)
+    provider_names: list[Text] = Field(default_factory=list)
+    collateral_scope: Text | None = None
+    lien_priority: Text | None = None
+    summary: Text
+    status: FactStatus
+
+
+class DefaultRemedyRecord(CitedRecord):
+    trigger_type: Literal[
+        'payment_default', 'covenant_breach', 'cross_default', 'insolvency',
+        'change_of_control', 'misrepresentation', 'judgment',
+        'material_adverse_effect', 'other',
+    ]
+    grace_period_days: Number | None = None
+    threshold_amount: Number | None = None
+    threshold_currency: Annotated[str, Field(pattern=r'^[A-Z]{3}$')] | None = None
+    remedies: list[Text] = Field(default_factory=list)
+    summary: Text
+    status: FactStatus
+
+
+class SecurityDefaultsOutput(StrictRecord):
+    guarantees_and_security: list[SecurityGuaranteeRecord]
+    defaults_and_remedies: list[DefaultRemedyRecord]
+    issues: list[Text]
+
+
+def _check_citations(record: CitedRecord, allowed_ids: set[str], *,
+                     required: bool, label: str) -> None:
+    ids = record.evidence_item_ids
+    bad_ids = sorted(set(ids) - allowed_ids)
+    has_dup = len(ids) != len(set(ids))
+    if (required and not ids) or has_dup or bad_ids:
+        raise ValueError(
+            f'Evidence citations must be unique supplied source item IDs '
+            f'(record={label}, empty={not ids}, duplicate={has_dup}, out_of_scope={bad_ids}).'
+        )
+
+
+def validate_maturity_repayment(payload: dict, allowed_ids: set[str], *,
+                                known_facility_ids: set[str] | None = None) -> dict:
+    """Validate maturity, repayment, and call protection output and facility references."""
+    result = MaturityRepaymentOutput.model_validate(payload)
+    known = set(known_facility_ids) if known_facility_ids else None
+    for idx, rec in enumerate(result.maturity_terms):
+        _check_citations(rec, allowed_ids, required=rec.status != 'missing',
+                         label=f'maturity_terms[{idx}]')
+        if known is not None and rec.facility_id is not None and rec.facility_id not in known:
+            raise ValueError(
+                f'Maturity record references unknown facility '
+                f'(facility_id={rec.facility_id}, known_facilities={sorted(known)}).'
+            )
+    for idx, rec in enumerate(result.repayment_terms):
+        _check_citations(rec, allowed_ids, required=rec.status != 'missing',
+                         label=f'repayment_terms[{idx}]')
+        if known is not None and rec.facility_id is not None and rec.facility_id not in known:
+            raise ValueError(
+                f'Repayment record references unknown facility '
+                f'(facility_id={rec.facility_id}, known_facilities={sorted(known)}).'
+            )
+    for idx, rec in enumerate(result.call_protection):
+        _check_citations(rec, allowed_ids, required=rec.status != 'missing',
+                         label=f'call_protection[{idx}]')
+        if known is not None and rec.facility_id is not None and rec.facility_id not in known:
+            raise ValueError(
+                f'Call protection record references unknown facility '
+                f'(facility_id={rec.facility_id}, known_facilities={sorted(known)}).'
+            )
+    return result.model_dump(mode='json')
+
+
+def validate_covenants(payload: dict, allowed_ids: set[str]) -> dict:
+    """Validate financial, affirmative, negative, and reporting covenants."""
+    result = CovenantsOutput.model_validate(payload)
+    seen_ids: set[str] = set()
+    for idx, cov in enumerate(result.covenants):
+        if cov.covenant_id in seen_ids:
+            raise ValueError(f'Duplicate covenant_id ({cov.covenant_id}).')
+        seen_ids.add(cov.covenant_id)
+        _check_citations(cov, allowed_ids, required=cov.status != 'missing',
+                         label=f'covenant:{cov.covenant_id}[{idx}]')
+    return result.model_dump(mode='json')
+
+
+def validate_security_defaults(payload: dict, allowed_ids: set[str], *,
+                               known_party_ids: set[str] | None = None) -> dict:
+    """Validate guarantees/security and events of default/remedies."""
+    result = SecurityDefaultsOutput.model_validate(payload)
+    known = set(known_party_ids) if known_party_ids else None
+    for idx, rec in enumerate(result.guarantees_and_security):
+        _check_citations(rec, allowed_ids, required=rec.status != 'missing',
+                         label=f'guarantees_and_security[{idx}]')
+        if len(rec.provider_party_ids) != len(set(rec.provider_party_ids)):
+            raise ValueError(f'Duplicate provider_party_ids in guarantees_and_security[{idx}].')
+        if known is not None:
+            unknown = sorted(set(rec.provider_party_ids) - known)
+            if unknown:
+                raise ValueError(
+                    f'Security/guarantee record references unknown party '
+                    f'(unknown={unknown}, known_parties={sorted(known)}).'
+                )
+    for idx, rec in enumerate(result.defaults_and_remedies):
+        _check_citations(rec, allowed_ids, required=rec.status != 'missing',
+                         label=f'defaults_and_remedies[{idx}]')
+    return result.model_dump(mode='json')

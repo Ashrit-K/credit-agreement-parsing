@@ -167,7 +167,7 @@ def build_stage_review(data: dict) -> dict:
     current = review_layout(data) == 'stage-b-v2'
     for stage in ('A', 'A1', 'A2', 'A3', 'A3.1', 'A4', 'A5', 'A6', 'A7',
                   'A8', 'A9', 'A10', 'A11', 'B1', 'B2', 'B3', 'B4', 'B5',
-                  'C', 'D1', 'D2', 'D3', 'D4'):
+                  'C', 'E1', 'E1.1', 'E2', 'E3', 'D1', 'D2', 'D3', 'D4'):
         def last(prefix):
             found = [s['data'] for s in data['snapshots']
                      if s['filename'].startswith(prefix + '-')

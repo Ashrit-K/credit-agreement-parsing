@@ -73,6 +73,10 @@ def _normalize_strict_schema(schema: dict) -> dict:
             node.clear()
             node['$ref'] = ref
             return
+        # Constrained JSON-schema decoders (e.g. DeepSeek Flash) anchor regex
+        # `pattern` as full-string match, turning Pydantic's `\S` into 1 char.
+        # Strip `pattern` on the wire while keeping full Pydantic checks in Python.
+        node.pop('pattern', None)
         if node.get('type') == 'object' or 'properties' in node:
             node['additionalProperties'] = False
             props = node.get('properties')

@@ -250,3 +250,22 @@ def test_deepseek_dated_pricing_and_client_defaults():
     pro = estimate_cost({'input_tokens': 1_000_000, 'output_tokens': 500_000},
                         DEFAULT_PRICING['deepseek-v4-pro'])
     assert pro['kind'] == 'estimated' and pro['amount'] == pytest.approx(1.74 + 1.74)
+
+
+def test_normalize_strict_schema_strips_pattern_from_pydantic_models():
+    from credit_agreement_extractor.definitions import DefinedTermEntry
+    from credit_agreement_extractor.extraction_models import CreditTerms
+    from credit_agreement_extractor.llm import _normalize_strict_schema
+
+    def has_pattern(node):
+        if isinstance(node, dict):
+            return 'pattern' in node or any(has_pattern(v) for v in node.values())
+        if isinstance(node, list):
+            return any(has_pattern(v) for v in node)
+        return False
+
+    for model_cls in (DefinedTermEntry, CreditTerms):
+        normalized = _normalize_strict_schema(model_cls.model_json_schema())
+        assert not has_pattern(normalized)
+        assert normalized['additionalProperties'] is False
+        assert set(normalized['required']) == set(normalized['properties'])

@@ -230,3 +230,142 @@ def test_stage_d_requires_table_source_and_sends_canonical_cells(tmp_path):
         output_root=tmp_path/'output', trace_root=tmp_path/'runs')
     assert result['source_evidence'][table_id]['table_data']['grid'][0][0]['text'] == 'Lender Ltd'
     assert 'Lender Ltd' in json.dumps(client.calls[0][1]['evidence'])
+
+
+def test_multi_specialist_full_extraction_merges_and_cross_references(tmp_path):
+    from credit_agreement_extractor.orchestrator import extract_credit_terms
+    from credit_agreement_extractor.retrieval import document_hash
+    from credit_agreement_extractor.topic_passages import (
+        build_passage_packets, validate_passage_classifications,
+    )
+    from credit_agreement_extractor.topic_taxonomy import TAXONOMY_VERSION, VOCABULARY
+
+    items = [
+        dict(item_id='#/texts/0', text='Borrower Ltd borrows USD 10M from Lender Ltd.',
+             original_text='Borrower Ltd borrows USD 10M from Lender Ltd.',
+             pages=[1], heading_path=[], container_path=[]),
+        dict(item_id='#/texts/1', text='Maturity is June 30, 2029. Prepayment carries a 1% premium.',
+             original_text='Maturity is June 30, 2029. Prepayment carries a 1% premium.',
+             pages=[2], heading_path=[], container_path=[]),
+        dict(item_id='#/texts/2', text='Maximum Leverage Ratio shall not exceed 4.50:1.00.',
+             original_text='Maximum Leverage Ratio shall not exceed 4.50:1.00.',
+             pages=[3], heading_path=[], container_path=[]),
+        dict(item_id='#/texts/3', text='Secured by all assets of Borrower Ltd. 5-day payment default grace.',
+             original_text='Secured by all assets of Borrower Ltd. 5-day payment default grace.',
+             pages=[4], heading_path=[], container_path=[]),
+    ]
+    doc = dict(
+        schema_version=1, status='completed', source_sha256='c' * 64,
+        source_reading_order=[i['item_id'] for i in items],
+        chunks=[dict(chunk_id=f'chunk-{n}', item_ids=[item['item_id']], items=[item],
+                     content=item['text']) for n, item in enumerate(items)],
+    )
+    packets = build_passage_packets(doc, boundary_context_groups=0)
+    rows = validate_passage_classifications({'classifications': [
+        {'chunk_id': 'chunk-0', 'topics': [
+            {'topic': 'parties_and_roles', 'groups': [{'evidence_item_ids': ['#/texts/0'], 'context_item_ids': []}]},
+            {'topic': 'facility_and_commitment_terms', 'groups': [{'evidence_item_ids': ['#/texts/0'], 'context_item_ids': []}]},
+        ]},
+        {'chunk_id': 'chunk-1', 'topics': [
+            {'topic': 'maturity_termination_extension', 'groups': [{'evidence_item_ids': ['#/texts/1'], 'context_item_ids': []}]},
+            {'topic': 'repayment_and_prepayment.call_protection', 'groups': [{'evidence_item_ids': ['#/texts/1'], 'context_item_ids': []}]},
+        ]},
+        {'chunk_id': 'chunk-2', 'topics': [
+            {'topic': 'covenants', 'groups': [{'evidence_item_ids': ['#/texts/2'], 'context_item_ids': []}]},
+        ]},
+        {'chunk_id': 'chunk-3', 'topics': [
+            {'topic': 'guarantees_and_security', 'groups': [{'evidence_item_ids': ['#/texts/3'], 'context_item_ids': []}]},
+            {'topic': 'default_and_remedies', 'groups': [{'evidence_item_ids': ['#/texts/3'], 'context_item_ids': []}]},
+        ]},
+    ]}, doc, packets)
+    topics = {t: [] for t in VOCABULARY}
+    for row in rows:
+        for t in row['topics']:
+            topics[t['topic']].extend(t['groups'])
+    mapped = dict(schema_version=2, status='completed', pipeline_layout='stage-b-v2',
+                  source_sha256=doc['source_sha256'], taxonomy_version=TAXONOMY_VERSION,
+                  chunks_document_sha256=document_hash(doc), topics=topics)
+    cp, mp = tmp_path / 'chunks.json', tmp_path / 'map.json'
+    cp.write_text(json.dumps(doc))
+    mp.write_text(json.dumps(mapped))
+    chunks = ChunkArtifact(doc['source_sha256'], tmp_path, cp, 4, 'test', False)
+    topic_map = TopicMapArtifact(doc['source_sha256'], mp)
+
+    seen_schemas = []
+
+    class MultiClient:
+        def complete(self, system, request, **kwargs):
+            sname = kwargs.get('schema_name')
+            seen_schemas.append((sname, request))
+            if sname == 'stage_d_credit_terms':
+                payload = {
+                    'parties': [
+                        {'party_id': 'p1', 'name': 'Borrower Ltd', 'roles': ['borrower'],
+                         'status': 'supported', 'evidence_item_ids': ['#/texts/0']},
+                        {'party_id': 'p2', 'name': 'Lender Ltd', 'roles': ['lender'],
+                         'status': 'supported', 'evidence_item_ids': ['#/texts/0']},
+                    ],
+                    'relationships': [],
+                    'facilities': [{'facility_id': 'f1', 'type': 'term_loan', 'currency': 'USD',
+                        'amount': {'value': 10_000_000, 'kind': 'commitment', 'status': 'supported',
+                                   'evidence_item_ids': ['#/texts/0']},
+                        'lender_commitments': [{'lender_party_id': 'p2', 'amount': 10_000_000,
+                                                'status': 'supported', 'evidence_item_ids': ['#/texts/0']}]}],
+                    'interest': [], 'issues': [],
+                }
+            elif sname == 'stage_d_maturity_repayment':
+                assert request['known_facilities'][0]['facility_id'] == 'f1'
+                payload = {
+                    'maturity_terms': [{'facility_id': 'f1', 'stated_maturity_date': '2029-06-30',
+                        'status': 'supported', 'evidence_item_ids': ['#/texts/1']}],
+                    'repayment_terms': [],
+                    'call_protection': [{'facility_id': 'f1', 'protection_kind': 'prepayment_premium',
+                        'premium_rate': 0.01, 'status': 'supported', 'evidence_item_ids': ['#/texts/1']}],
+                    'issues': [],
+                }
+            elif sname == 'stage_d_covenants':
+                payload = {
+                    'covenants': [{'covenant_id': 'cov-1', 'category': 'financial',
+                        'name': 'Max Leverage Ratio', 'metric': 'Leverage Ratio', 'comparator': 'max',
+                        'threshold_value': 4.5, 'threshold_unit': 'ratio',
+                        'summary': 'Max Leverage Ratio 4.50x.', 'status': 'supported',
+                        'evidence_item_ids': ['#/texts/2']}],
+                    'issues': [],
+                }
+            elif sname == 'stage_d_security_defaults':
+                assert request['known_parties'][0]['party_id'] == 'p1'
+                payload = {
+                    'guarantees_and_security': [{'kind': 'collateral', 'provider_party_ids': ['p1'],
+                        'provider_names': ['Borrower Ltd'], 'collateral_scope': 'All assets',
+                        'summary': 'All-asset security.', 'status': 'supported',
+                        'evidence_item_ids': ['#/texts/3']}],
+                    'defaults_and_remedies': [{'trigger_type': 'payment_default',
+                        'grace_period_days': 5, 'remedies': ['acceleration'],
+                        'summary': '5-day payment default grace period.', 'status': 'supported',
+                        'evidence_item_ids': ['#/texts/3']}],
+                    'issues': [],
+                }
+            else:
+                raise AssertionError(f'Unexpected schema_name: {sname}')
+            return LlmResponse(json.dumps(payload), kwargs['model'], 'chat_completions', {}, 0.01, {'kind': 'unknown'})
+
+    result = extract_credit_terms(topic_map, chunks, client=MultiClient(),
+                                  output_root=tmp_path / 'out', trace_root=tmp_path / 'runs')
+    assert len(seen_schemas) == 4
+    assert result['maturity_terms'][0]['stated_maturity_date'] == '2029-06-30'
+    assert result['call_protection'][0]['premium_rate'] == 0.01
+    assert result['covenants'][0]['threshold_value'] == 4.5
+    assert result['guarantees_and_security'][0]['provider_party_ids'] == ['p1']
+    assert result['defaults_and_remedies'][0]['grace_period_days'] == 5
+    assert set(result['source_evidence']) == {'#/texts/0', '#/texts/1', '#/texts/2', '#/texts/3'}
+
+    # Subset filter & unknown specialist validation
+    seen_schemas.clear()
+    subset = extract_credit_terms(topic_map, chunks, client=MultiClient(),
+                                  specialists=('core_terms',),
+                                  output_root=tmp_path / 'out2', trace_root=tmp_path / 'runs')
+    assert len(seen_schemas) == 1 and subset['covenants'] == []
+    with pytest.raises(ValueError, match='specialists'):
+        extract_credit_terms(topic_map, chunks, client=MultiClient(),
+                             specialists=('nonexistent',),
+                             output_root=tmp_path / 'out3', trace_root=tmp_path / 'runs')

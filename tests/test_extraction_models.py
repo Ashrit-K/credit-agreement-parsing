@@ -174,3 +174,67 @@ def test_lender_commitment_error_names_facility_and_party():
     value['facilities'][0]['lender_commitments'][0]['lender_party_id'] = 'p3'
     with pytest.raises(ValueError, match=r'facility_id=f1.*lender_party_id=p3'):
         validate(value)
+
+
+def test_maturity_repayment_and_call_protection_validation():
+    from credit_agreement_extractor.extraction_models import validate_maturity_repayment
+    payload = {
+        'maturity_terms': [{'facility_id': 'f1', 'stated_maturity_date': '2029-06-30',
+            'maturity_formula': None, 'extension_options': 'Two 1-year extensions',
+            'termination_rights': None, 'status': 'supported', 'evidence_item_ids': ['#/texts/10']}],
+        'repayment_terms': [{'facility_id': 'f1', 'repayment_kind': 'amortization',
+            'schedule_summary': '0.25% quarterly', 'amortization_rate_per_period': 0.0025,
+            'amortization_period': 'quarterly', 'mandatory_prepayment_triggers': ['asset_sale'],
+            'status': 'supported', 'evidence_item_ids': ['#/texts/11']}],
+        'call_protection': [{'facility_id': 'f1', 'protection_kind': 'prepayment_premium',
+            'premium_rate': 0.01, 'step_down_schedule': '101 in year 1, par thereafter',
+            'window_description': 'First 12 months', 'applies_to_triggers': ['voluntary_prepayment'],
+            'status': 'supported', 'evidence_item_ids': ['#/texts/12']}],
+        'issues': [],
+    }
+    valid = validate_maturity_repayment(payload, {'#/texts/10', '#/texts/11', '#/texts/12'},
+                                        known_facility_ids={'f1'})
+    assert valid['call_protection'][0]['premium_rate'] == 0.01
+    bad = deepcopy(payload)
+    bad['maturity_terms'][0]['facility_id'] = 'f99'
+    with pytest.raises(ValueError, match=r'facility_id=f99'):
+        validate_maturity_repayment(bad, {'#/texts/10', '#/texts/11', '#/texts/12'},
+                                    known_facility_ids={'f1'})
+
+
+def test_covenants_and_security_defaults_validation():
+    from credit_agreement_extractor.extraction_models import (
+        validate_covenants, validate_security_defaults,
+    )
+    cov_payload = {
+        'covenants': [{'covenant_id': 'cov-1', 'category': 'financial',
+            'name': 'Max Leverage Ratio', 'metric': 'Consolidated Leverage Ratio',
+            'comparator': 'max', 'threshold_value': 4.5, 'threshold_unit': 'ratio',
+            'threshold_schedule': None, 'testing_frequency': 'quarterly',
+            'summary': 'Consolidated Leverage Ratio shall not exceed 4.50:1.00.',
+            'status': 'supported', 'evidence_item_ids': ['#/texts/20']}],
+        'issues': [],
+    }
+    assert validate_covenants(cov_payload, {'#/texts/20'})['covenants'][0]['threshold_value'] == 4.5
+    dup_cov = deepcopy(cov_payload)
+    dup_cov['covenants'].append(deepcopy(cov_payload['covenants'][0]))
+    with pytest.raises(ValueError, match='Duplicate covenant_id'):
+        validate_covenants(dup_cov, {'#/texts/20'})
+
+    sec_payload = {
+        'guarantees_and_security': [{'kind': 'collateral', 'provider_party_ids': ['p1'],
+            'provider_names': ['Borrower Ltd'], 'collateral_scope': 'All assets',
+            'lien_priority': 'first_lien', 'summary': 'First-priority security interest.',
+            'status': 'supported', 'evidence_item_ids': ['#/texts/30']}],
+        'defaults_and_remedies': [{'trigger_type': 'payment_default',
+            'grace_period_days': 5, 'threshold_amount': None, 'threshold_currency': None,
+            'remedies': ['acceleration'], 'summary': '5 business day grace period for interest.',
+            'status': 'supported', 'evidence_item_ids': ['#/texts/31']}],
+        'issues': [],
+    }
+    assert validate_security_defaults(sec_payload, {'#/texts/30', '#/texts/31'},
+                                      known_party_ids={'p1'})['defaults_and_remedies'][0]['grace_period_days'] == 5
+    bad_sec = deepcopy(sec_payload)
+    bad_sec['guarantees_and_security'][0]['provider_party_ids'] = ['p999']
+    with pytest.raises(ValueError, match=r'p999'):
+        validate_security_defaults(bad_sec, {'#/texts/30', '#/texts/31'}, known_party_ids={'p1'})
