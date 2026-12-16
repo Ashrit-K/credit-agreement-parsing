@@ -6,8 +6,10 @@ from pathlib import Path
 from .tracing import safe_data, summarize_run
 
 STAGES = ['A', *[f'A{i}' for i in range(1, 12)], 'A3.1',
-          *[f'B{i}' for i in range(1, 7)], 'C', *[f'D{i}' for i in range(1, 5)]]
-SNAPSHOT = re.compile(r'^(A(?:[1-9]|10|11|3\.1)?|B[1-6]|C|D[1-4])-(?:input|output|request|response|final|validation(?:-error)?|evidence|manifest)[A-Za-z0-9_.-]*\.json$')
+          *[f'B{i}' for i in range(1, 7)], 'C',
+          'E1', 'E1.1', 'E2', 'E3',
+          *[f'D{i}' for i in range(1, 5)]]
+SNAPSHOT = re.compile(r'^(A(?:[1-9]|10|11|3\.1)?|B[1-6]|C|E(?:1(?:\.1)?|2|3)|D[1-4])-(?:input|output|request|response|final|validation(?:-error)?|evidence|manifest|index|lookup)[A-Za-z0-9_.-]*\.json$')
 
 
 def checked_path(root: Path, *parts: str) -> Path:

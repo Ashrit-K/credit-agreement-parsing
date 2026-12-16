@@ -160,22 +160,37 @@ def validate_extraction(payload: dict, allowed_ids: set[str]) -> dict:
     """Validate facts, references and rate consistency without mutating input."""
     result = CreditTerms.model_validate(payload)
 
-    def citations(record, *, required=True):
+    def citations(record, *, required=True, label='record'):
         ids = record.evidence_item_ids
-        if (required and not ids) or len(ids) != len(set(ids)) or not set(ids) <= allowed_ids:
-            raise ValueError('Evidence citations must be unique supplied source item IDs.')
+        bad_ids = sorted(set(ids) - allowed_ids)
+        has_dup = len(ids) != len(set(ids))
+        if (required and not ids) or has_dup or bad_ids:
+            raise ValueError(
+                f'Evidence citations must be unique supplied source item IDs '
+                f'(record={label}, empty={not ids}, duplicate={has_dup}, out_of_scope={bad_ids}).'
+            )
 
-    parties = {p.party_id: p for p in result.parties}
-    names = {p.name.strip().casefold() for p in result.parties}
-    if len(parties) != len(result.parties) or len(names) != len(result.parties):
-        raise ValueError('Duplicate party ID/name; use one entity with multiple roles.')
+    parties = {}
+    seen_names = set()
     for party in result.parties:
-        citations(party)
+        if party.party_id in parties:
+            raise ValueError(
+                f'Duplicate party ID/name; use one entity with multiple roles (party_id={party.party_id}).'
+            )
+        folded = party.name.strip().casefold()
+        if folded in seen_names:
+            raise ValueError(
+                f'Duplicate party ID/name; use one entity with multiple roles (name={party.name!r}).'
+            )
+        parties[party.party_id] = party
+        seen_names.add(folded)
+    for party in result.parties:
+        citations(party, label=f'party:{party.party_id}')
         # Roles are labels, not legal names. Preserve names/source wording but
         # normalize "Lender" and " lender " to the same machine-readable role.
         party.roles = ['_'.join(role.strip().casefold().split()) for role in party.roles]
         if len(party.roles) != len(set(party.roles)):
-            raise ValueError('Duplicate agreement roles.')
+            raise ValueError(f'Duplicate agreement roles (party_id={party.party_id}, roles={party.roles}).')
         for role in party.roles:
             # Inspect whole tokens, including compound labels: the old exact
             # denylist missed "borrower_subsidiary". Keep agreement roles open
@@ -185,16 +200,22 @@ def validate_extraction(payload: dict, allowed_ids: set[str]) -> dict:
             corporate_role |= any(pair == ('holding', 'company')
                                   for pair in zip(tokens, tokens[1:]))
             if corporate_role:
-                raise ValueError('Corporate parent-child relationships are not agreement roles; '
-                                 'use relationships with parent_party_id and child_party_id.')
+                raise ValueError(
+                    f'Corporate parent-child relationships are not agreement roles; '
+                    f'use relationships with parent_party_id and child_party_id '
+                    f'(party_id={party.party_id}, role={role!r}).'
+                )
 
     children = {p: [] for p in parties}
     seen_links = set()
     for link in result.relationships:
-        citations(link)
         pair = (link.parent_party_id, link.child_party_id)
+        citations(link, label=f'relationship:{pair[0]}->{pair[1]}')
         if (not set(pair) <= parties.keys() or pair[0] == pair[1] or pair in seen_links):
-            raise ValueError('Invalid or duplicate parent-child reference.')
+            raise ValueError(
+                f'Invalid or duplicate parent-child reference '
+                f'(parent_party_id={pair[0]}, child_party_id={pair[1]}).'
+            )
         children[pair[0]].append(pair[1]); seen_links.add(pair)
     # Iterative traversal avoids recursion failures on large corporate chains.
     for start in children:
@@ -202,46 +223,70 @@ def validate_extraction(payload: dict, allowed_ids: set[str]) -> dict:
         while stack:
             node, ancestors = stack.pop()
             if node in ancestors:
-                raise ValueError('Parent-child cycle detected.')
+                raise ValueError(f'Parent-child cycle detected (party_id={node}).')
             stack.extend((child, ancestors | {node}) for child in children[node])
 
-    facilities = {f.facility_id: f for f in result.facilities}
-    if len(facilities) != len(result.facilities):
-        raise ValueError('Duplicate facility ID.')
+    facilities = {}
     for facility in result.facilities:
-        citations(facility, required=False)
-        citations(facility.amount, required=facility.amount.status not in ('missing',))
+        if facility.facility_id in facilities:
+            raise ValueError(f'Duplicate facility ID (facility_id={facility.facility_id}).')
+        facilities[facility.facility_id] = facility
+    for facility in result.facilities:
+        citations(facility, required=False, label=f'facility:{facility.facility_id}')
+        citations(facility.amount, required=facility.amount.status not in ('missing',),
+                  label=f'facility_amount:{facility.facility_id}')
         if not (facility.evidence_item_ids or facility.amount.evidence_item_ids
                 or facility.lender_commitments):
-            raise ValueError('Facility identity requires supplied source evidence.')
+            raise ValueError(
+                f'Facility identity requires supplied source evidence (facility_id={facility.facility_id}).'
+            )
         for commitment in facility.lender_commitments:
-            citations(commitment)
+            citations(commitment, label=f'commitment:{facility.facility_id}:{commitment.lender_party_id}')
             lender = parties.get(commitment.lender_party_id)
             if lender is None or 'lender' not in lender.roles:
-                raise ValueError('Lender commitment must reference an identified lender.')
+                raise ValueError(
+                    f'Lender commitment must reference an identified lender '
+                    f'(facility_id={facility.facility_id}, lender_party_id={commitment.lender_party_id}, '
+                    f'party_roles={lender.roles if lender else None}).'
+                )
 
-    for interest in result.interest:
-        citations(interest)
+    for idx, interest in enumerate(result.interest):
+        citations(interest, label=f'interest:{interest.facility_id}[{idx}]')
         if interest.facility_id not in facilities:
-            raise ValueError('Interest references an unknown facility.')
+            raise ValueError(
+                f'Interest references an unknown facility '
+                f'(facility_id={interest.facility_id}, known_facilities={sorted(facilities)}).'
+            )
         calculation = interest.calculation
         if calculation is not None:
-            citations(calculation)
+            citations(calculation, label=f'calculation:{interest.facility_id}[{idx}]')
             if ((calculation.kind == 'fixed' and interest.rate_type != 'fixed') or
                 (calculation.kind == 'benchmark_plus_margin' and interest.rate_type != 'floating')):
-                raise ValueError('Calculation kind and interest rate type disagree.')
+                raise ValueError(
+                    f'Calculation kind and interest rate type disagree '
+                    f'(facility_id={interest.facility_id}, kind={calculation.kind}, rate_type={interest.rate_type}).'
+                )
             for key in ('margin_rate', 'benchmark_floor_rate'):
                 if getattr(calculation, key) != getattr(interest, key):
-                    raise ValueError('Calculation inputs differ from extracted interest terms.')
+                    raise ValueError(
+                        f'Calculation inputs differ from extracted interest terms '
+                        f'(facility_id={interest.facility_id}, field={key}).'
+                    )
             computed = calculate_total_rate(calculation)
             if interest.total_rate.value is not None:
                 if computed is None or Decimal(str(interest.total_rate.value)) != Decimal(str(computed)):
-                    raise ValueError('Numeric total does not match deterministic calculation.')
+                    raise ValueError(
+                        f'Numeric total does not match deterministic calculation '
+                        f'(facility_id={interest.facility_id}, reported={interest.total_rate.value}, computed={computed}).'
+                    )
             elif (computed is not None and interest.total_rate.status == 'missing'
                   and not interest.total_rate.missing_inputs):
                 # Complete, cited applicable inputs can yield a total even when
                 # the model did not do the arithmetic. Never override uncertainty.
                 interest.total_rate = TotalRate(value=computed, status='supported', missing_inputs=[])
         elif interest.total_rate.value is not None:
-            raise ValueError('Numeric total requires a typed calculation with applicability evidence.')
+            raise ValueError(
+                f'Numeric total requires a typed calculation with applicability evidence '
+                f'(facility_id={interest.facility_id}, reported={interest.total_rate.value}).'
+            )
     return result.model_dump(mode='json')

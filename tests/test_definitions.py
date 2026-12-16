@@ -1,0 +1,311 @@
+"""Tests for Stage E (E1/E1.1 definitions index, E2 matching, E3 bounded lookup)."""
+from __future__ import annotations
+
+import json
+import pytest
+
+from credit_agreement_extractor.chunking import ChunkArtifact
+from credit_agreement_extractor.definitions import (
+    build_definitions_index,
+    lookup_definitions,
+    normalize_term,
+    select_relevant_definitions,
+    validate_definitions_index,
+)
+from credit_agreement_extractor.llm import LlmResponse
+from credit_agreement_extractor.orchestrator import extract_credit_terms
+from credit_agreement_extractor.retrieval import document_hash
+from credit_agreement_extractor.topic_map import TopicMapArtifact
+from credit_agreement_extractor.topic_passages import (
+    build_passage_packets,
+    validate_passage_classifications,
+)
+from credit_agreement_extractor.topic_taxonomy import TAXONOMY_VERSION, VOCABULARY
+
+
+def _make_artifacts_with_definitions(tmp_path):
+    """Build synthetic chunks + topic map with both substantive clauses and definitions."""
+    items = [
+        dict(item_id='#/texts/0', text='"Applicable Margin" means 4.00% per annum, subject to Consolidated Leverage Ratio.',
+             original_text='"Applicable Margin" means 4.00% per annum, subject to Consolidated Leverage Ratio.',
+             pages=[1], heading_path=[], container_path=[]),
+        dict(item_id='#/texts/1', text='"Consolidated Leverage Ratio" means Total Debt divided by Consolidated EBITDA.',
+             original_text='"Consolidated Leverage Ratio" means Total Debt divided by Consolidated EBITDA.',
+             pages=[1], heading_path=[], container_path=[]),
+        dict(item_id='#/texts/2', text='"Consolidated EBITDA" means net income plus interest, taxes, depreciation, and amortization.',
+             original_text='"Consolidated EBITDA" means net income plus interest, taxes, depreciation, and amortization.',
+             pages=[2], heading_path=[], container_path=[]),
+        dict(item_id='#/texts/3', text='"Day" means any calendar day.',
+             original_text='"Day" means any calendar day.',
+             pages=[2], heading_path=[], container_path=[]),
+        dict(item_id='#/texts/4', text='Borrower Ltd borrows USD 10,000,000 from Lender Ltd at SOFR plus the Applicable Margin per day.',
+             original_text='Borrower Ltd borrows USD 10,000,000 from Lender Ltd at SOFR plus the Applicable Margin per day.',
+             pages=[3], heading_path=[], container_path=[]),
+    ]
+    doc = dict(
+        schema_version=1,
+        status='completed',
+        source_sha256='b' * 64,
+        source_reading_order=[i['item_id'] for i in items],
+        chunks=[
+            dict(chunk_id='chunk-0', item_ids=['#/texts/0', '#/texts/1'], items=items[:2],
+                 content='\n'.join(i['text'] for i in items[:2])),
+            dict(chunk_id='chunk-1', item_ids=['#/texts/2', '#/texts/3'], items=items[2:4],
+                 content='\n'.join(i['text'] for i in items[2:4])),
+            dict(chunk_id='chunk-2', item_ids=['#/texts/4'], items=items[4:],
+                 content=items[4]['text']),
+        ],
+    )
+    packets = build_passage_packets(doc, boundary_context_groups=0)
+    rows = validate_passage_classifications(
+        {'classifications': [
+            {'chunk_id': 'chunk-0', 'topics': [
+                {'topic': 'contract_definitions', 'groups': [
+                    {'evidence_item_ids': ['#/texts/0'], 'context_item_ids': []},
+                    {'evidence_item_ids': ['#/texts/1'], 'context_item_ids': []},
+                ]}
+            ]},
+            {'chunk_id': 'chunk-1', 'topics': [
+                {'topic': 'contract_definitions', 'groups': [
+                    {'evidence_item_ids': ['#/texts/2'], 'context_item_ids': []},
+                    {'evidence_item_ids': ['#/texts/3'], 'context_item_ids': []},
+                ]}
+            ]},
+            {'chunk_id': 'chunk-2', 'topics': [
+                {'topic': 'parties_and_roles', 'groups': [
+                    {'evidence_item_ids': ['#/texts/4'], 'context_item_ids': []},
+                ]},
+                {'topic': 'facility_and_commitment_terms', 'groups': [
+                    {'evidence_item_ids': ['#/texts/4'], 'context_item_ids': []},
+                ]},
+                {'topic': 'interest_and_fees', 'groups': [
+                    {'evidence_item_ids': ['#/texts/4'], 'context_item_ids': []},
+                ]},
+            ]},
+        ]},
+        doc,
+        packets,
+    )
+    topics = {t: [] for t in VOCABULARY}
+    for row in rows:
+        for t in row['topics']:
+            topics[t['topic']].extend(t['groups'])
+    topic_map_doc = dict(
+        schema_version=2,
+        status='completed',
+        pipeline_layout='stage-b-v2',
+        source_sha256=doc['source_sha256'],
+        taxonomy_version=TAXONOMY_VERSION,
+        chunks_document_sha256=document_hash(doc),
+        topics=topics,
+    )
+    cp = tmp_path / 'document.chunks.json'
+    mp = tmp_path / 'document.topic-passage-map.json'
+    cp.write_text(json.dumps(doc))
+    mp.write_text(json.dumps(topic_map_doc))
+    return (
+        TopicMapArtifact(doc['source_sha256'], mp),
+        ChunkArtifact(doc['source_sha256'], tmp_path, cp, 3, 'test', False),
+    )
+
+
+def test_normalize_term_strips_quotes_and_whitespace():
+    assert normalize_term(' "Applicable   Margin" ') == 'applicable margin'
+    assert normalize_term('\u201cSOFR\u201d') == 'sofr'
+
+
+def test_e1_empty_definitions_fast_path_makes_zero_llm_calls(tmp_path):
+    from test_orchestrator import artifacts as empty_def_artifacts
+    topic_map, chunks = empty_def_artifacts(tmp_path)
+
+    class NeverCall:
+        def complete(self, *args, **kwargs):
+            pytest.fail('E1 must not call LLM when contract_definitions is empty')
+
+    artifact = build_definitions_index(topic_map, chunks, client=NeverCall(), trace_root=tmp_path / 'runs')
+    assert artifact.definition_count == 0
+    saved = json.loads(artifact.definitions_json_path.read_text())
+    assert saved['status'] == 'completed' and saved['definitions'] == []
+
+
+def test_e1_indexing_validation_feedback_retry_and_cache_reuse(tmp_path):
+    topic_map, chunks = _make_artifacts_with_definitions(tmp_path)
+    calls = []
+
+    class FakeE1Client:
+        def complete(self, system, evidence, **kwargs):
+            calls.append((evidence, kwargs))
+            if len(calls) == 1:
+                # Hallucinated out-of-scope item ID -> triggers attempt-2 validation_feedback
+                bad = {'definitions': [{'term': 'Applicable Margin', 'aliases': [],
+                                        'evidence_item_ids': ['#/texts/999'],
+                                        'context_item_ids': [], 'cross_references': []}]}
+                return LlmResponse(json.dumps(bad), kwargs['model'], kwargs['api_style'], {}, 0.1, {'kind': 'unknown'})
+            good = {'definitions': [
+                {'term': 'Applicable Margin', 'aliases': ['Margin'],
+                 'evidence_item_ids': ['#/texts/0'], 'context_item_ids': [],
+                 'cross_references': ['Consolidated Leverage Ratio']},
+                {'term': 'Consolidated Leverage Ratio', 'aliases': [],
+                 'evidence_item_ids': ['#/texts/1'], 'context_item_ids': [],
+                 'cross_references': ['Consolidated EBITDA']},
+                {'term': 'Consolidated EBITDA', 'aliases': [],
+                 'evidence_item_ids': ['#/texts/2'], 'context_item_ids': [],
+                 'cross_references': []},
+                {'term': 'Day', 'aliases': [],
+                 'evidence_item_ids': ['#/texts/3'], 'context_item_ids': [],
+                 'cross_references': []},
+            ]}
+            return LlmResponse(json.dumps(good), kwargs['model'], kwargs['api_style'], {}, 0.1, {'kind': 'unknown'})
+
+    artifact = build_definitions_index(
+        topic_map, chunks, client=FakeE1Client(), debug=True, run_id='e1-test', trace_root=tmp_path / 'runs'
+    )
+    assert len(calls) == 2
+    assert 'validation_feedback' not in calls[0][0]
+    assert 'validation_feedback' in calls[1][0]
+    assert '#/texts/999' in calls[1][0]['validation_feedback'][0]['message']
+    assert calls[0][1]['json_schema'] is not None
+    assert artifact.definition_count == 4 and not artifact.cached
+
+    # Second call reuses validated disk cache with zero LLM calls
+    reused = build_definitions_index(
+        topic_map, chunks, client=FakeE1Client(), trace_root=tmp_path / 'runs'
+    )
+    assert reused.cached and reused.definition_count == 4 and len(calls) == 2
+
+    # Verify original source wording attached by E1.1 (never rewritten)
+    saved = json.loads(artifact.definitions_json_path.read_text())
+    assert saved['definitions'][0]['term'] == 'Applicable Margin'
+    assert '4.00% per annum' in saved['definitions'][0]['evidence'][0]['text']
+
+
+def test_e2_matching_and_1hop_cross_ref_and_e3_lookup(tmp_path):
+    topic_map, chunks = _make_artifacts_with_definitions(tmp_path)
+
+    class SingleBatchE1:
+        def complete(self, system, evidence, **kwargs):
+            good = {'definitions': [
+                {'term': 'Applicable Margin', 'aliases': ['Margin'],
+                 'evidence_item_ids': ['#/texts/0'], 'context_item_ids': [],
+                 'cross_references': ['Consolidated Leverage Ratio']},
+                {'term': 'Consolidated Leverage Ratio', 'aliases': [],
+                 'evidence_item_ids': ['#/texts/1'], 'context_item_ids': [],
+                 'cross_references': ['Consolidated EBITDA']},
+                {'term': 'Consolidated EBITDA', 'aliases': [],
+                 'evidence_item_ids': ['#/texts/2'], 'context_item_ids': [],
+                 'cross_references': []},
+                {'term': 'Day', 'aliases': [],
+                 'evidence_item_ids': ['#/texts/3'], 'context_item_ids': [],
+                 'cross_references': []},
+            ]}
+            return LlmResponse(json.dumps(good), kwargs['model'], kwargs['api_style'], {}, 0.1, {'kind': 'unknown'})
+
+    artifact = build_definitions_index(topic_map, chunks, client=SingleBatchE1(), trace_root=tmp_path / 'runs')
+    index = json.loads(artifact.definitions_json_path.read_text())
+
+    # Clause mentions "Applicable Margin" and lowercase "day" (should NOT match capitalized "Day"!)
+    clause_packet = {
+        'topics': {
+            'interest_and_fees': [{
+                'evidence': [{'item_id': '#/texts/4', 'text': 'Interest is SOFR plus Applicable Margin per day.'}],
+                'context': [],
+            }]
+        }
+    }
+    e2 = select_relevant_definitions(index, clause_packet, max_hops=1, trace_root=tmp_path / 'runs')
+    # Direct match: Applicable Margin; 1-hop cross-ref: Consolidated Leverage Ratio;
+    # 2-hop Consolidated EBITDA is NOT in E2; lowercase "day" does NOT match "Day".
+    assert e2['matched_terms']['direct'] == ['Applicable Margin']
+    assert e2['matched_terms']['cross_referenced'] == ['Consolidated Leverage Ratio']
+    assert 'Consolidated EBITDA' in e2['available_defined_terms']
+
+    # E3 lookup for 2-hop Consolidated EBITDA, already-provided Margin, and nonexistent term
+    e3 = lookup_definitions(
+        index,
+        ['Consolidated EBITDA', 'Margin', 'Nonexistent Term'],
+        already_provided={'applicable margin', 'consolidated leverage ratio'},
+        trace_root=tmp_path / 'runs',
+    )
+    assert [d['term'] for d in e3['found']] == ['Consolidated EBITDA']
+    assert e3['not_found'] == ['Nonexistent Term']
+    assert e3['already_provided_terms'] == ['Margin']
+
+
+def test_stage_d_uses_e2_and_bounded_e3_lookup_and_cites_definitions(tmp_path):
+    topic_map, chunks = _make_artifacts_with_definitions(tmp_path)
+    calls = []
+
+    class EndToEndClient:
+        def complete(self, system, payload, **kwargs):
+            calls.append((kwargs.get('schema_name'), payload))
+            sname = kwargs.get('schema_name')
+            if sname == 'e1_defined_terms':
+                return LlmResponse(json.dumps({'definitions': [
+                    {'term': 'Applicable Margin', 'aliases': [],
+                     'evidence_item_ids': ['#/texts/0'], 'context_item_ids': [],
+                     'cross_references': ['Consolidated Leverage Ratio']},
+                    {'term': 'Consolidated Leverage Ratio', 'aliases': [],
+                     'evidence_item_ids': ['#/texts/1'], 'context_item_ids': [],
+                     'cross_references': ['Consolidated EBITDA']},
+                    {'term': 'Consolidated EBITDA', 'aliases': [],
+                     'evidence_item_ids': ['#/texts/2'], 'context_item_ids': [],
+                     'cross_references': []},
+                ]}), kwargs['model'], kwargs['api_style'], {}, 0.1, {'kind': 'unknown'})
+
+            if sname == 'stage_d_credit_terms_lookup' and len([c for c in calls if c[0] == sname]) == 1:
+                # Request Consolidated EBITDA + a missing term via E3
+                return LlmResponse(json.dumps({
+                    'parties': [], 'relationships': [], 'facilities': [], 'interest': [], 'issues': [],
+                    'need_definitions': ['Consolidated EBITDA', 'Missing Term'],
+                }), kwargs['model'], 'chat_completions', {}, 0.1, {'kind': 'unknown'})
+
+            # Final extraction citing both substantive clause (#/texts/4) and E2/E3 definitions (#/texts/0, #/texts/2)
+            assert any(d['term'] == 'Consolidated EBITDA' for d in payload.get('relevant_definitions', []))
+            assert 'Missing Term' in payload.get('definitions_not_found', [])
+            final = {
+                'parties': [
+                    {'party_id': 'p1', 'name': 'Borrower Ltd', 'roles': ['borrower'],
+                     'status': 'supported', 'evidence_item_ids': ['#/texts/4']},
+                    {'party_id': 'p2', 'name': 'Lender Ltd', 'roles': ['lender'],
+                     'status': 'supported', 'evidence_item_ids': ['#/texts/4']},
+                ],
+                'relationships': [],
+                'facilities': [{
+                    'facility_id': 'f1', 'type': 'term_loan', 'currency': 'USD',
+                    'amount': {'value': 10_000_000, 'kind': 'commitment', 'status': 'supported',
+                               'evidence_item_ids': ['#/texts/4']},
+                    'lender_commitments': [{'lender_party_id': 'p2', 'amount': 10_000_000,
+                                            'status': 'supported', 'evidence_item_ids': ['#/texts/4']}],
+                    'evidence_item_ids': ['#/texts/4'],
+                }],
+                'interest': [{
+                    'facility_id': 'f1', 'term_kind': 'interest', 'rate_period': 'per_annum',
+                    'rate_type': 'floating', 'benchmark': 'SOFR', 'margin_rate': 0.04,
+                    'benchmark_floor_rate': None, 'formula': 'SOFR + Applicable Margin',
+                    'total_rate': {'value': None, 'status': 'missing_inputs',
+                                   'missing_inputs': ['SOFR']},
+                    'payment_frequency': None, 'day_count': None,
+                    'conditions': 'Subject to Consolidated Leverage Ratio / Consolidated EBITDA',
+                    'evidence_item_ids': ['#/texts/4', '#/texts/0', '#/texts/2'],
+                }],
+                'issues': ['Missing Term is not defined in this agreement.'],
+            }
+            if sname == 'stage_d_credit_terms_lookup':
+                final['need_definitions'] = []
+            return LlmResponse(json.dumps(final), kwargs['model'], 'chat_completions', {}, 0.1, {'kind': 'unknown'})
+
+    result = extract_credit_terms(
+        topic_map, chunks, client=EndToEndClient(),
+        output_root=tmp_path / 'stage_d', debug=True, run_id='e-d-e2e', trace_root=tmp_path / 'runs',
+    )
+    assert result['status'] == 'completed'
+    # Both E2 definition (#/texts/0) and E3 looked-up definition (#/texts/2) resolved in source_evidence!
+    assert '#/texts/0' in result['source_evidence']
+    assert '#/texts/2' in result['source_evidence']
+    assert '4.00% per annum' in result['source_evidence']['#/texts/0']['text']
+    assert 'net income' in result['source_evidence']['#/texts/2']['text']
+    manifest = json.loads(next((tmp_path / 'stage_d').rglob('manifest.json')).read_text())
+    assert manifest['definitions_used']['looked_up_terms'] == ['Consolidated EBITDA']
+    assert manifest['definitions_used']['not_found_terms'] == ['Missing Term']
+    events = [json.loads(line) for line in (tmp_path / 'runs/e-d-e2e/events.jsonl').read_text().splitlines()]
+    assert {'E1', 'E1.1', 'E2', 'E3', 'D1', 'D2', 'D3', 'D4'} <= {e.get('stage') for e in events}

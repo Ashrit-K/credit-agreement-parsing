@@ -167,3 +167,10 @@ def test_calculation_never_clears_an_unresolved_pricing_condition():
     rate['total_rate'] = {'value': None, 'status': 'missing',
                            'missing_inputs': ['applicable_grid_row']}
     assert validate(value)['interest'][0]['total_rate'] == rate['total_rate']
+
+
+def test_lender_commitment_error_names_facility_and_party():
+    value = answer()
+    value['facilities'][0]['lender_commitments'][0]['lender_party_id'] = 'p3'
+    with pytest.raises(ValueError, match=r'facility_id=f1.*lender_party_id=p3'):
+        validate(value)

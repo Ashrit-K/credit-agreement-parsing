@@ -14,6 +14,7 @@ from .tracing import current_trace, traced
 def run_pipeline(path: str | Path, *, client=None, model='deepseek-v4-pro',
                  reasoning_effort='high', classification_model=None,
                  classification_reasoning_effort='medium', use_hierarchy=True, reuse_cache=True,
+                 use_definitions=True,
                  classification_max_concurrency=5,
                  debug=False, run_id=None, trace_root='tmp/runs', generated_root=None) -> dict:
     """Convert, classify, map and extract through existing public boundaries.
@@ -55,4 +56,7 @@ def run_pipeline(path: str | Path, *, client=None, model='deepseek-v4-pro',
     current_trace().event('topic_map_ready')
     return extract_credit_terms(topic_map, chunks, conversion=conversion, client=client,
         model=model, reasoning_effort=reasoning_effort,
+        use_definitions=use_definitions,
+        definitions_model=classification_model or 'deepseek-v4.1-flash',
+        definitions_reasoning_effort=classification_reasoning_effort,
         **({'output_root': root/'stage_d'} if root else {}), **options)
