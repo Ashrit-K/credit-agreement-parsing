@@ -106,7 +106,8 @@ def build_passage_packets(document: dict, *,
             result = deepcopy(item)
             result['text'] = item.get('original_text') or item.get('text') or ''
             return result
-        packet = {'chunk_id':chunk['chunk_id'], 'items':[record(i) for i in chunk['items']],
+        packet = {'chunk_id':chunk['chunk_id'], 'core_item_ids':list(chunk['item_ids']),
+                  'items':[record(i) for i in chunk['items']],
                   'neighbor_items':[record(i) for i in neighbors],
                   'heading_path':list(headings.values()),
                   'allowed_item_ids':[i for i in document['source_reading_order'] if i in allowed]}
@@ -152,9 +153,18 @@ def validate_passage_classifications(data: dict, document: dict, packets: list[d
                 evidence, context = group.evidence_item_ids, group.context_item_ids
                 if (len(set(evidence)) != len(evidence) or len(set(context)) != len(context)
                     or set(evidence) & set(context) or not set(evidence+context) <= allowed):
-                    raise ValueError('Duplicate, overlapping or out-of-scope passage citations.')
+                    out_of_scope = sorted(set(evidence + context) - allowed)
+                    overlap = sorted(set(evidence) & set(context))
+                    raise ValueError(
+                        f'Duplicate, overlapping or out-of-scope passage citations '
+                        f'(chunk={row.chunk_id}, topic={label.topic}, '
+                        f'out_of_scope={out_of_scope}, overlap={overlap}).'
+                    )
                 if not set(evidence) & core:
-                    raise ValueError('Passage requires core direct evidence, not only neighbors/headings.')
+                    raise ValueError(
+                        f'Passage requires core direct evidence, not only neighbors/headings '
+                        f'(chunk={row.chunk_id}, topic={label.topic}, evidence={evidence}).'
+                    )
                 groups.append((tuple(sorted(evidence,key=order.__getitem__)),
                                tuple(sorted(context,key=order.__getitem__))))
             labels[label.topic] = groups

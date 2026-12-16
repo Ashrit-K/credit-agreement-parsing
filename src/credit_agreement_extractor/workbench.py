@@ -20,7 +20,7 @@ from .workbench_data import (SNAPSHOT, checked_path, project_batches, project_st
                              read_events, snapshot_metadata, summary)
 
 DEFAULTS = {'model':'deepseek-v4-pro', 'reasoning_effort':'high',
-            'classification_model':'deepseek-v4-flash',
+            'classification_model':'deepseek-v4.1-flash',
             'classification_reasoning_effort':'medium', 'use_hierarchy':True,
             'reuse_cache':True, 'debug':True}
 ID = re.compile(r'[A-Za-z0-9_-]{1,100}')

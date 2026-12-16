@@ -99,7 +99,7 @@ def test_runner_preserves_classifier_default_when_model_omitted(tmp_path, monkey
     for name in ('convert_document', 'build_chunks', 'build_topic_map'):
         monkeypatch.setattr(runner, name, lambda *a, **k: object())
     def classify(*a, **kwargs):
-        assert kwargs.get('model', 'deepseek-v4-flash') == 'deepseek-v4-flash'
+        assert kwargs.get('model', 'deepseek-v4.1-flash') == 'deepseek-v4.1-flash'
         return object()
     monkeypatch.setattr(runner, 'reflect_topics', classify)
     monkeypatch.setattr(runner, 'extract_credit_terms', lambda *a, **k: {})

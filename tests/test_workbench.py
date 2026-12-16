@@ -68,7 +68,7 @@ def test_defaults_result_durability_and_source_immutability(project):
     w = Workbench(project, pipeline=pipeline)
     job = w.start_job({'document_id': '011_credit_agreement.pdf', 'debug': False})
     assert job['settings']['model'] == 'deepseek-v4-pro'
-    assert job['settings']['classification_model'] == 'deepseek-v4-flash'
+    assert job['settings']['classification_model'] == 'deepseek-v4.1-flash'
     data = wait_job(w, job['run_id'])
     assert data['job']['status'] == 'completed'
     assert data['result']['credit_terms']['amount'] == 42
@@ -196,7 +196,7 @@ def test_independent_overrides_and_invalid_settings(project):
     job = w.start_job({'document_id':'011_credit_agreement.pdf','model':'gpt-5.6-luna',
                        'reasoning_effort':'xhigh','classification_reasoning_effort':'high'})
     assert job['settings']['model'] == 'gpt-5.6-luna'
-    assert job['settings']['classification_model'] == 'deepseek-v4-flash'
+    assert job['settings']['classification_model'] == 'deepseek-v4.1-flash'
     wait_job(w,job['run_id'])
 
 

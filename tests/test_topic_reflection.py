@@ -37,8 +37,10 @@ def test_reflection_resume_and_override(tmp_path):
     assert result.classifications_json_path.name == 'document.topic-passages.json'
     assert json.loads(result.classifications_json_path.read_text())['schema_version'] == 2
     assert client.calls[0][1]['reasoning_effort']=='medium'
-    assert client.calls[0][1]['model']=='deepseek-v4-flash'
+    assert client.calls[0][1]['model']=='deepseek-v4.1-flash'
     assert client.calls[0][1]['api_style']=='chat_completions'
+    assert client.calls[0][1]['json_schema'] is not None
+    assert client.calls[0][1]['schema_name'] == 'b2_passage_classifications'
     assert 'proposed_topics' not in client.calls[0][0]['chunks'][0]
     reflect_topics(chunks, client=client, trace_root=tmp_path/'runs')
     assert len(client.calls)==1
@@ -410,3 +412,26 @@ def test_tampered_passage_checkpoint_provenance_is_rebuilt(tmp_path):
     path.write_text(json.dumps(saved))
     reflect_topics(chunks, client=client, trace_root=tmp_path/'runs')
     assert len(client.calls) == 2
+
+
+def test_b2_retry_passes_sanitized_validation_feedback_on_attempt_two(tmp_path):
+    chunks = multi_artifacts(tmp_path, 2)
+    seen = []
+
+    class NeighborFailThenFix(FakeClient):
+        def complete(self, system, evidence, **kwargs):
+            seen.append(copy.deepcopy(evidence))
+            if len(seen) == 1:
+                bad = {'classifications': [
+                    {'chunk_id': 'chunk-000000', 'topics': [{'topic': 'interest_and_fees',
+                        'groups': [{'evidence_item_ids': ['#/texts/1'], 'context_item_ids': []}]}]},
+                    {'chunk_id': 'chunk-000001', 'topics': []}]}
+                return LlmResponse(json.dumps(bad), kwargs['model'], kwargs['api_style'], {}, 0.1, {'kind': 'unknown'})
+            return super().complete(system, evidence, **kwargs)
+
+    reflect_topics(chunks, client=NeighborFailThenFix(), max_concurrency=1, trace_root=tmp_path/'runs')
+    assert len(seen) == 2
+    assert 'validation_feedback' not in seen[0]
+    assert 'validation_feedback' in seen[1]
+    assert 'chunk-000000' in seen[1]['validation_feedback'][0]['message']
+    assert 'core direct evidence' in seen[1]['validation_feedback'][0]['message']

@@ -65,9 +65,12 @@ class CreditTermSpecialist:
         # D owns its starting model independently of the general C/.env default.
         # An explicit None still means D's default, never a silent provider switch.
         selected_model = model or 'deepseek-v4-pro'
-        request = {'evidence': packet, 'output_schema': CreditTerms.model_json_schema()}
+        schema = CreditTerms.model_json_schema()
+        request = {'evidence': packet, 'output_schema': schema}
         options = dict(model=selected_model, reasoning_effort=reasoning_effort,
-                       api_style=api_style, debug=debug, run_id=run_id, trace_root=trace_root)
+                       api_style=api_style, json_schema=schema,
+                       schema_name='stage_d_credit_terms',
+                       debug=debug, run_id=run_id, trace_root=trace_root)
         batch_id = 'd-' + uuid4().hex
         for attempt in (1, 2):
             # Shared C inherits this identity, so cost/latency and exact visible

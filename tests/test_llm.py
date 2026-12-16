@@ -204,3 +204,49 @@ def test_messages_disabled_and_incomplete_usage_is_logged_once(tmp_path):
     events=[json.loads(line) for line in (tmp_path/'incomplete/events.jsonl').read_text().splitlines()]
     paid=[e for e in events if e['event']=='llm_attempt']
     assert len(paid)==1 and paid[0]['usage']['output_tokens']==3
+
+
+def test_protocol_aware_opencode_urls_and_custom_base_url():
+    from credit_agreement_extractor.llm import _resolve_endpoint_url
+    assert _resolve_endpoint_url('https://opencode.ai/zen/v1', 'responses') == 'https://opencode.ai/inference/openai/v1/responses'
+    assert _resolve_endpoint_url('https://opencode.ai/zen/v1', 'chat_completions') == 'https://opencode.ai/inference/openai/v1/chat/completions'
+    assert _resolve_endpoint_url('https://opencode.ai/zen/v1', 'messages') == 'https://opencode.ai/inference/anthropic/v1/messages'
+    assert _resolve_endpoint_url('https://proxy.example/v1/', 'chat_completions') == 'https://proxy.example/v1/chat/completions'
+
+
+def test_structured_json_schema_and_json_object_enforced():
+    payloads = []
+    def opener(request, timeout):
+        payloads.append((request.full_url, json.loads(request.data)))
+        return Response({'model': json.loads(request.data)['model'], 'status': 'completed',
+                         'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': '{}'}]}],
+                         'choices': [{'finish_reason': 'stop', 'message': {'content': '{}'}}]})
+    client = OpenCodeClient(OpenCodeSettings(_env_file=None, api_key=SecretStr('key')), opener=opener)
+    client.complete('s', {}, model='gpt-5.6-luna')
+    assert payloads[-1][1]['text'] == {'format': {'type': 'json_object'}}
+    schema = {'type': 'object', 'properties': {'ok': {'type': 'boolean'}, 'note': {'type': 'string', 'default': ''}}}
+    client.complete('s', {}, model='gpt-5.6-luna', json_schema=schema, schema_name='probe')
+    resp_fmt = payloads[-1][1]['text']['format']
+    assert resp_fmt['type'] == 'json_schema' and resp_fmt['name'] == 'probe' and resp_fmt['strict'] is True
+    assert resp_fmt['schema']['additionalProperties'] is False
+    assert set(resp_fmt['schema']['required']) == {'ok', 'note'}
+    client.complete('s', {}, model='deepseek-v4.1-flash', reasoning_effort='max',
+                    json_schema=schema, schema_name='probe')
+    chat_fmt = payloads[-1][1]['response_format']
+    assert payloads[-1][0] == 'https://opencode.ai/inference/openai/v1/chat/completions'
+    assert payloads[-1][1]['reasoning_effort'] == 'max'
+    assert chat_fmt['type'] == 'json_schema' and chat_fmt['json_schema']['strict'] is True
+    assert chat_fmt['json_schema']['schema']['additionalProperties'] is False
+
+
+def test_deepseek_dated_pricing_and_client_defaults():
+    from credit_agreement_extractor.llm import DEFAULT_PRICING
+    client = OpenCodeClient(OpenCodeSettings(_env_file=None))
+    assert client.timeout_seconds == 300 and client.max_output_tokens == 32768
+    flash = estimate_cost({'input_tokens': 1_000_000, 'output_tokens': 1_000_000,
+                           'input_tokens_details': {'cached_tokens': 500_000}},
+                          DEFAULT_PRICING['deepseek-v4.1-flash'])
+    assert flash['kind'] == 'estimated' and flash['amount'] == pytest.approx(0.06 + 0.0012 + 0.48)
+    pro = estimate_cost({'input_tokens': 1_000_000, 'output_tokens': 500_000},
+                        DEFAULT_PRICING['deepseek-v4-pro'])
+    assert pro['kind'] == 'estimated' and pro['amount'] == pytest.approx(1.74 + 1.74)

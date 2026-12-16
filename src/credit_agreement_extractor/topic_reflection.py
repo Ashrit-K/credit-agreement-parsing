@@ -16,12 +16,13 @@ from .topic_taxonomy import (VOCABULARY, PARENT_TOPICS, TAXONOMY_VERSION,
                              TOPIC_DEFINITIONS, TOPIC_DEFINITIONS_VERSION)
 from .llm import OpenCodeClient, LlmError, LlmResponse, MODEL_ROUTES
 from .tracing import atomic_json, current_trace, traced
-from .topic_passages import (build_passage_packets, validate_passage_classifications,
+from .topic_passages import (PassageResponse, build_passage_packets,
+                             validate_passage_classifications,
                              revalidate_passage_rows, packet_hash,
                              canonical_table_context, MissingNeighborTableText)
 
 PIPELINE_LAYOUT = 'stage-b-v2'
-PROMPT_VERSION = 'b2-passage-classification-v1'
+PROMPT_VERSION = 'b2-passage-classification-v2'
 SYSTEM_PROMPT = '''Identify which approved topics each chunk provides useful evidence for.
 Read the original text and heading context. Use the supplied topic definitions.
 Assess each chunk independently based on source evidence.
@@ -43,13 +44,17 @@ that evidence. Roles are topic-relative, not permanent properties of paragraphs.
 Read the full core items, heading paths and supplied neighbor_items. A substantive
 continuation in a neighbor is evidence, not context simply because it is on
 another page. Do not include unrelated nearby text or infer distant definitions.
-Every group must include a direct-evidence item from its target's core items.
-Use only that target's allowed_item_ids; another chunk in the batch does not
-expand its citation scope. Inherited headings alone cannot establish relevance.
+Every group's evidence_item_ids MUST include at least one ID from that chunk's
+core_item_ids. NEVER create a group whose evidence_item_ids only contain IDs from
+neighbor_items or heading_path; neighboring passages belong to and are classified
+under their own owning chunk.
+Use ONLY that chunk's own allowed_item_ids; NEVER borrow or cite item IDs from
+another chunk in the same batch. Inherited headings alone cannot establish relevance.
 For tables, cite canonical table IDs, not invented cell IDs. Keep coherent
 tables and lists together rather than presenting an uninterpretable fragment.
 
-Use only supplied approved topic IDs. Return exactly one row per target chunk,
+Use only supplied approved topic IDs. Omit any topic that has no valid groups;
+NEVER return an empty groups list. Return exactly one row per target chunk,
 including topics:[] for an unclassified target, in this JSON structure:
 {"classifications":[{"chunk_id":"...","topics":[{"topic":"...","groups":[{"evidence_item_ids":["#/texts/..."],"context_item_ids":[]}]}]}]}.
 Each topic has one or more groups with nonempty evidence and an explicit context
@@ -132,11 +137,11 @@ def batch_chunks(chunks, max_chunks=5, max_characters=24000):
 @traced('B2')
 def reflect_topics(chunks: ChunkArtifact, *,
                    conversion=None,
-                   client: LlmClient | None = None, model='deepseek-v4-flash', reasoning_effort='medium',
+                   client: LlmClient | None = None, model='deepseek-v4.1-flash', reasoning_effort='medium',
                    api_style=None, max_chunks=5, max_characters=24000, force=False,
                    max_concurrency=5, boundary_context_groups=1,
                    debug=False, run_id=None, trace_root='tmp/runs') -> TopicClassificationArtifact:
-    """Classify source passages; default to DeepSeek V4 Flash/medium.
+    """Classify source passages; default to DeepSeek V4.1 Flash/medium.
 
     Explicit model/effort overrides remain available. These Stage B defaults
     are independent of the shared OpenCode client's environment defaults.
@@ -209,12 +214,16 @@ def reflect_topics(chunks: ChunkArtifact, *,
         if accepted is not None:
             trace.event('batch_reused', {'stage':'B2','source_sha256':chunks.source_sha256,'batch_id':batch_id})
         else:
+            validation_feedback = None
+            passage_schema = PassageResponse.model_json_schema()
             for attempt in range(1,3):
                 if stopped.is_set():
                     return None, calls
                 attempt_id = uuid4().hex
                 evidence = {'taxonomy':list(VOCABULARY),
                             'topic_definitions':definitions,'chunks':batch}
+                if validation_feedback is not None:
+                    evidence['validation_feedback'] = validation_feedback
                 trace.event('batch_attempt', {'stage':'B2','source_sha256':chunks.source_sha256,
                             'batch_id':batch_id,'attempt':attempt,'attempt_id':attempt_id,
                             'chunk_ids':[c['chunk_id'] for c in batch]})
@@ -227,7 +236,9 @@ def reflect_topics(chunks: ChunkArtifact, *,
                                     batch_id=batch_id, attempt=attempt, attempt_id=attempt_id,
                                     prompt_version=PROMPT_VERSION):
                         response = client.complete(SYSTEM_PROMPT,evidence,model=model,
-                                  reasoning_effort=reasoning_effort,api_style=style)
+                                  reasoning_effort=reasoning_effort,api_style=style,
+                                  json_schema=passage_schema,
+                                  schema_name='b2_passage_classifications')
                     trace.snapshot('B2-response', {'batch_id':batch_id,'attempt':attempt,
                                                  'attempt_id':attempt_id,'response':response})
                     if response.model != model or response.api_style != style:
@@ -243,13 +254,24 @@ def reflect_topics(chunks: ChunkArtifact, *,
                                 'attempt_id':attempt_id,
                                 'source_sha256':chunks.source_sha256,'error_type':type(error).__name__})
                     # Validation diagnostics contain locations, never raw secret bodies.
+                    if isinstance(error, ValidationError):
+                        diagnostics = error.errors(include_input=False, include_context=False,
+                                                   include_url=False)
+                        validation_feedback = diagnostics
+                    elif isinstance(error, json.JSONDecodeError):
+                        diagnostics = {'code':'invalid_json',
+                                       'message':'Return a valid JSON object matching the required schema.'}
+                        validation_feedback = [diagnostics]
+                    elif isinstance(error, ValueError):
+                        diagnostics = {'code':'citation_coverage_or_transport_failure',
+                                       'message':str(error)}
+                        validation_feedback = [diagnostics]
+                    else:
+                        diagnostics = {'code':'citation_coverage_or_transport_failure'}
                     trace.snapshot('B2-validation-error', {'batch_id':batch_id,'attempt':attempt,
                                    'attempt_id':attempt_id,
                                    'error_type':type(error).__name__,
-                                   'details':error.errors(include_input=False,include_context=False)
-                                   if isinstance(error,ValidationError) else
-                                   {'code':'invalid_json' if isinstance(error,json.JSONDecodeError)
-                                    else 'citation_coverage_or_transport_failure'}})
+                                   'details':diagnostics})
                     if attempt == 2 or isinstance(error,LlmError) and not error.retryable: raise
                     stopped.wait(0.25)
         return accepted, calls

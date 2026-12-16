@@ -25,6 +25,7 @@ def answer(evidence=None, context=None, topic='interest_and_fees'):
 def test_cross_page_group_retains_roles_source_order_and_stable_identity():
     doc = source(); before = copy.deepcopy(doc)
     packets = passages.build_passage_packets(doc)
+    assert packets[1]['core_item_ids'] == ['#/texts/2', '#/texts/3']
     assert [i['item_id'] for i in packets[1]['neighbor_items']] == ['#/texts/1']
     rows = passages.validate_passage_classifications(answer(context=['#/texts/1']), doc, packets[1:])
     group = rows[0]['topics'][0]['groups'][0]

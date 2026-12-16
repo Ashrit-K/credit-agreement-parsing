@@ -1,5 +1,6 @@
 """Shared OpenCode transport: normalize endpoint differences, not legal meaning."""
 from __future__ import annotations
+from copy import deepcopy
 from dataclasses import dataclass
 import json
 import math
@@ -9,21 +10,90 @@ import urllib.error
 from .config import OpenCodeSettings
 from .tracing import current_trace, traced
 
+OPENCODE_ZEN_BASE_URL = 'https://opencode.ai/zen/v1'
+OPENCODE_OPENAI_BASE_URL = 'https://opencode.ai/inference/openai/v1'
+OPENCODE_ANTHROPIC_BASE_URL = 'https://opencode.ai/inference/anthropic/v1'
+
 # Explicit routes keep unrecognized models from silently using a wrong API.
 MODEL_ROUTES = {'gpt-5.6-luna':'responses', 'gpt-5.6-sol':'responses',
                 'gpt-5.6-terra':'responses', 'gpt-6-luna':'responses',
                 'qwen3.8-max':'chat_completions', 'qwen3.8-flash':'messages',
                 'deepseek-v4.1-flash':'chat_completions',
+                'deepseek-v4.1-flash-fast':'chat_completions',
+                'deepseek-v4.1-flash-free':'chat_completions',
                 'deepseek-v4-pro':'chat_completions', 'deepseek-v4-flash':'chat_completions'}
 
 # Dated gateway list-price snapshot, not a claim about a user's final bill.
 # Overrides can replace this mapping; an empty mapping disables estimates.
 # Unknown models/tiers remain unknown rather than inheriting Luna pricing.
-DEFAULT_PRICING = {'gpt-5.6-luna': {
-    'date':'2026-10-01', 'source':'https://opencode.ai/docs/zen/#pricing',
-    'currency':'USD', 'input_per_million':0.20, 'output_per_million':1.20,
-    'cached_input_per_million':0.02, 'cache_write_per_million':0.25,
-    'max_input_tokens':272000}}
+DEFAULT_PRICING = {
+    'gpt-5.6-luna': {
+        'date':'2026-10-01', 'source':'https://opencode.ai/docs/zen/#pricing',
+        'currency':'USD', 'input_per_million':0.20, 'output_per_million':1.20,
+        'cached_input_per_million':0.02, 'cache_write_per_million':0.25,
+        'max_input_tokens':272000,
+    },
+    'deepseek-v4.1-flash': {
+        'date':'2026-12-16', 'source':'https://opencode.ai/zen/v1/models',
+        'currency':'USD', 'input_per_million':0.12, 'output_per_million':0.48,
+        'cached_input_per_million':0.0024, 'max_input_tokens':1000000,
+    },
+    'deepseek-v4-pro': {
+        'date':'2026-12-16', 'source':'https://opencode.ai/zen/v1/models',
+        'currency':'USD', 'input_per_million':1.74, 'output_per_million':3.48,
+        'cached_input_per_million':0.145, 'max_input_tokens':1000000,
+    },
+}
+
+
+def _resolve_endpoint_url(base_url: str, style: str) -> str:
+    """Resolve protocol-specific OpenCode inference roots while honoring custom proxies."""
+    endpoint = {'responses':'/responses', 'chat_completions':'/chat/completions',
+                'messages':'/messages'}[style]
+    root = str(base_url).rstrip('/')
+    if root in (OPENCODE_ZEN_BASE_URL, OPENCODE_OPENAI_BASE_URL, OPENCODE_ANTHROPIC_BASE_URL):
+        base = OPENCODE_ANTHROPIC_BASE_URL if style == 'messages' else OPENCODE_OPENAI_BASE_URL
+        return base + endpoint
+    return root + endpoint
+
+
+def _normalize_strict_schema(schema: dict) -> dict:
+    """Normalize Pydantic JSON schemas for OpenAI-compatible strict json_schema mode."""
+    root = deepcopy(schema)
+
+    def walk(node):
+        if isinstance(node, list):
+            for item in node:
+                walk(item)
+            return
+        if not isinstance(node, dict):
+            return
+        if '$ref' in node:
+            ref = node['$ref']
+            node.clear()
+            node['$ref'] = ref
+            return
+        if node.get('type') == 'object' or 'properties' in node:
+            node['additionalProperties'] = False
+            props = node.get('properties')
+            if isinstance(props, dict):
+                node['required'] = list(props.keys())
+                for prop_schema in props.values():
+                    walk(prop_schema)
+        for key in ('$defs', 'definitions'):
+            defs = node.get(key)
+            if isinstance(defs, dict):
+                for def_schema in defs.values():
+                    walk(def_schema)
+        for key in ('items', 'additionalProperties'):
+            if isinstance(node.get(key), dict):
+                walk(node[key])
+        for key in ('anyOf', 'oneOf', 'allOf'):
+            if isinstance(node.get(key), list):
+                walk(node[key])
+
+    walk(root)
+    return root
 
 
 class LlmError(RuntimeError):
@@ -87,8 +157,8 @@ def estimate_cost(usage, rates=None):
 
 
 class OpenCodeClient:
-    def __init__(self, settings=None, *, opener=None, pricing=None, timeout_seconds=60,
-                 max_output_tokens=8192):
+    def __init__(self, settings=None, *, opener=None, pricing=None, timeout_seconds=300,
+                 max_output_tokens=32768):
         # High-effort non-streaming responses may legitimately exceed a minute.
         # This transport setting changes neither the prompt nor cache identity.
         if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
@@ -104,29 +174,36 @@ class OpenCodeClient:
 
     @traced('C')
     def complete(self, system, evidence, *, model=None, reasoning_effort='medium',
-                 api_style=None, debug=False, run_id=None, trace_root='tmp/runs'):
+                 api_style=None, json_schema=None, schema_name='structured_output',
+                 debug=False, run_id=None, trace_root='tmp/runs'):
         model = model or self.settings.model or 'gpt-5.6-luna'
         style = api_style or MODEL_ROUTES.get(model)
         if style not in ('responses','chat_completions','messages'):
             raise ValueError('Unknown model route: supply an explicit supported api_style.')
-        if reasoning_effort not in ('none','minimal','low','medium','high','xhigh'):
+        if reasoning_effort not in ('none','minimal','low','medium','high','xhigh','max'):
             raise ValueError('Unsupported reasoning effort.')
         key = self.settings.api_key
         if key is None or not key.get_secret_value().strip():
             raise ValueError('OPENCODE_API_KEY is required.')
         content = json.dumps(evidence, ensure_ascii=False)
         if style == 'responses':
+            text_format = ({'type':'json_schema','name':schema_name,'strict':True,
+                            'schema':_normalize_strict_schema(json_schema)}
+                           if json_schema is not None else {'type':'json_object'})
             payload = {'model':model,'instructions':system,'input':content,'store':False,
-                       'reasoning':{'effort':reasoning_effort},'max_output_tokens':self.max_output_tokens}
-            endpoint = '/responses'
+                       'reasoning':{'effort':reasoning_effort},'max_output_tokens':self.max_output_tokens,
+                       'text':{'format':text_format}}
         elif style == 'chat_completions':
+            response_format = ({'type':'json_schema','json_schema':{
+                                'name':schema_name,'strict':True,
+                                'schema':_normalize_strict_schema(json_schema)}}
+                               if json_schema is not None else {'type':'json_object'})
             payload = {'model':model,'messages':[{'role':'system','content':system},
                        {'role':'user','content':content}], 'max_tokens':self.max_output_tokens,
-                       'response_format':{'type':'json_object'}}
+                       'response_format':response_format}
             # Do not claim a reasoning override was honored by an open model
             # unless it is explicitly supplied to that endpoint.
             if reasoning_effort != 'none': payload['reasoning_effort'] = reasoning_effort
-            endpoint = '/chat/completions'
         else:
             # OpenCode's non-adaptive Messages high variant uses a 16k thinking
             # budget. This is a budget mapping, not a native reasoning_effort
@@ -139,7 +216,6 @@ class OpenCodeClient:
                        'max_tokens':32768 if reasoning_effort == 'high' else 8192,
                        'thinking':{'type':'enabled','budget_tokens':16000}
                        if reasoning_effort == 'high' else {'type':'disabled'}}
-            endpoint = '/messages'
         trace = current_trace()
         trace.snapshot('C-request', {'api_style':style,'payload':payload})
         headers = {'Content-Type':'application/json','User-Agent':'CreditAgreementParser/0.1'}
@@ -147,7 +223,7 @@ class OpenCodeClient:
             headers.update({'x-api-key':key.get_secret_value(),'anthropic-version':'2023-06-01'})
         else:
             headers['Authorization'] = 'Bearer '+key.get_secret_value()
-        request = urllib.request.Request(str(self.settings.base_url).rstrip('/') + endpoint,
+        request = urllib.request.Request(_resolve_endpoint_url(self.settings.base_url, style),
                   data=json.dumps(payload).encode(), headers=headers, method='POST')
         started = time.monotonic()
         try:
