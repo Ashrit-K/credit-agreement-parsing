@@ -130,14 +130,26 @@ def _walk_body_refs(
                 is_container=is_container,
             )
 
-            if is_container:
+            # Docling HTML exports can nest child paragraphs, groups, and tables
+            # under `#/texts/` heading/title nodes. Descend into those children
+            # without promoting the text node into a `#/groups/` container, and
+            # avoid descending into `#/tables/` (whose grid already renders cells).
+            should_descend = is_container or (
+                child_id.startswith("#/texts/")
+                and bool(_child_references(child, item_id=child_id))
+            )
+            if should_descend:
                 if child_id in active_containers:
+                    kind = "group " if is_container else ""
                     raise InvalidHierarchyInputError(
-                        f"Canonical group reference cycle includes {child_id}."
+                        f"Canonical {kind}reference cycle includes {child_id}."
                     )
+                next_container_path = (
+                    (*container_path, child_id) if is_container else container_path
+                )
                 yield from walk_container(
                     child_id,
-                    (*container_path, child_id),
+                    next_container_path,
                     active_containers | {child_id},
                 )
 

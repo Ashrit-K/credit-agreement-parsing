@@ -385,3 +385,90 @@ def test_rejects_self_ref_that_conflicts_with_collection_position() -> None:
 
     with pytest.raises(InvalidHierarchyInputError, match="self_ref"):
         build_hierarchy_sidecar(canonical, source_sha256=SOURCE_SHA256)
+
+
+def test_traverses_children_nested_under_text_items() -> None:
+    from credit_agreement_extractor.chunking import build_chunk_document
+
+    canonical = {
+        "schema_name": "DoclingDocument",
+        "version": "1.0.0",
+        "body": {"self_ref": "#/body", "children": [_ref("#/texts/0")]},
+        "groups": [
+            {
+                "self_ref": "#/groups/0",
+                "label": "list",
+                "children": [_ref("#/texts/2")],
+            }
+        ],
+        "texts": [
+            {
+                "self_ref": "#/texts/0",
+                "label": "title",
+                "text": "ARTICLE I Definitions",
+                "children": [_ref("#/texts/1"), _ref("#/groups/0"), _ref("#/tables/0")],
+                "prov": [],
+            },
+            {
+                "self_ref": "#/texts/1",
+                "label": "text",
+                "text": "Defined terms appear below.",
+                "children": [],
+                "prov": [],
+            },
+            {
+                "self_ref": "#/texts/2",
+                "label": "list_item",
+                "text": "(a) Applicable Rate means 2.00%.",
+                "children": [],
+                "prov": [],
+            },
+        ],
+        "tables": [
+            {
+                "self_ref": "#/tables/0",
+                "label": "table",
+                "children": [],
+                "prov": [],
+                "data": {"grid": [[{"text": "Tier"}, {"text": "Margin"}]]},
+            }
+        ],
+    }
+
+    sidecar = build_hierarchy_sidecar(canonical, source_sha256=SOURCE_SHA256)
+    assert sidecar["reading_order"] == [
+        "#/texts/0",
+        "#/texts/1",
+        "#/texts/2",
+        "#/tables/0",
+    ]
+    assert sidecar["items"]["#/texts/1"]["parent_id"] == "#/texts/0"
+    assert sidecar["items"]["#/texts/1"]["container_path"] == ["#/body"]
+    assert sidecar["items"]["#/texts/2"]["container_path"] == ["#/body", "#/groups/0"]
+    assert sidecar["items"]["#/tables/0"]["parent_id"] == "#/texts/0"
+
+    # Both A10-enabled and A10-disabled B1 chunking must preserve all nested items.
+    enabled = build_chunk_document(
+        canonical,
+        sidecar,
+        source_sha256=SOURCE_SHA256,
+        docling_json_sha256="a" * 64,
+        hierarchy_json_sha256="b" * 64,
+    )
+    disabled = build_chunk_document(
+        canonical,
+        None,
+        source_sha256=SOURCE_SHA256,
+        docling_json_sha256="a" * 64,
+        hierarchy_json_sha256=None,
+    )
+    assert enabled["source_reading_order"] == sidecar["reading_order"]
+    assert disabled["source_reading_order"] == sidecar["reading_order"]
+
+
+def test_rejects_text_reference_cycle() -> None:
+    canonical = _representative_canonical()
+    canonical["texts"][0]["children"] = [_ref("#/texts/0")]
+
+    with pytest.raises(InvalidHierarchyInputError, match="cycle"):
+        build_hierarchy_sidecar(canonical, source_sha256=SOURCE_SHA256)
