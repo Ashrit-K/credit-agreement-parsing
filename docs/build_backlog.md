@@ -52,6 +52,8 @@ component IDs match the authoritative diagram in
 | CLI entry point | Implemented | `credit-extract` / `python -m credit_agreement_extractor` | Standalone CLI running `run_pipeline()` with `-o`, `--model`, `--specialists`, `--fresh`, `--no-hierarchy`, `--no-definitions`, `--debug`, and `--summary`. | Runner, tracing | — |
 | Offline provisional scorer | Implemented | Deterministic field-level provisional scorer | `evaluations/extraction_scorer.py` scores completed extractions strictly offline against the frozen provisional Codex draft, handling multi-tranche totals, `bps` pricing grids, redacted non-fabrication, and `pipeline_failed` separation. | Stage D outputs | [2026-12-16 report](evaluations/2026-12-16-golden-full-architecture.md) |
 | Full-architecture 2026-12-16 eval | Implemented | Live DeepSeek full-architecture validation | 3/8 golden docs (`011`, `057`, `010`) completed A→B→E→4-specialist D before OpenCode HTTP 402 on `008`; 33/33 (100%) provisional strict matches; 61–680 E1 definitions indexed; B2/E1 checkpoints preserved for free resumption. | A–E, provisional ref | [2026-12-16 report](evaluations/2026-12-16-golden-full-architecture.md) |
+| Stage D wire compaction & UI polish | Implemented | Lossless D2 LLM compaction, review Stage E & workbench `--trace-root` | Compact D2 wire payload (drop raw `table_data` geometry, dedup unique items into `evidence.items`, compact `heading_path`) cutting prompt chars 53.4% overall (-69.4% on `012`) while preserving B5/D4 contracts; load `E1–E3` snapshots in `review.py`; add `--trace-root` to `workbench.py`. | Stage D, review, workbench | [2026-12-19 8/8 report](evaluations/2026-12-19-golden-full-architecture-8of8.md) |
+| Full-architecture 8/8 golden eval | Implemented | Complete 8/8 live DeepSeek full-architecture evaluation | All 8/8 golden docs completed A→B→E→4-specialist D with reference isolation: 91/95 strict match (95.8%), 95/95 match+partial (100.0%), 0 missing, 0 contradictions, 0 `pipeline_failed`; 2,612 E1 defs and 2,005 citations across all 10 sections. Human certification remains pending. | A–E, wire compaction, provisional ref | [2026-12-19 8/8 report](evaluations/2026-12-19-golden-full-architecture-8of8.md) |
 
 Current registry IDs use `stage-b-v2`. Historical unmarked runs and the
 verification evidence below retain old B2 heuristics, B3 classification and B4
@@ -62,6 +64,35 @@ Saved plans/reports remain history. The 011 ablations motivate this simplificati
 but do not prove a universal improvement or isolate stochastic/packing effects.
 
 ## Verification evidence
+
+### 8/8 golden completion, D2 wire compaction & UI polish — 2026-12-19
+
+- Implemented lossless Stage D LLM wire compaction in `extraction_specialist.py`
+  (`_compact_evidence_for_llm`, `_compact_wire_item`, `_render_table_fallback`,
+  `WIRE_FORMAT_NOTE`) without altering persisted B5 `document.evidence.json`,
+  `D2-evidence` debug snapshots, or D4 `result['source_evidence']`. Measured
+  **5,753,855 → 2,678,992 chars (-53.4% overall; -69.4% on `012` `core_terms`)**
+  across saved 2026-12-16 requests; 3 new unit/integration tests in
+  `tests/test_wire_compaction.py`.
+- Updated `review.py` snapshot regex to load Stage E (`E1`/`E1.1`/`E2`/`E3`)
+  snapshots and added `--trace-root` + `build_parser()` to `workbench.py`, with
+  focused TDD tests in `tests/test_review.py` and `tests/test_workbench.py`.
+- Resumed and completed all 5 remaining golden agreements (`012`, `067`, `008`,
+  `002`, `003`) under `tmp/runs/golden-e2e-deepseek-20261216/` with
+  `sys.addaudithook` reference isolation and preserved B2/E1 checkpoints,
+  reaching **8/8 completed** (`012`, `008`, `002`, and `003` each finished all
+  4 Stage D specialists in 4 Pro requests / 0 D3 validation retries).
+- Offline provisional scoring (`evaluations/extraction_scorer.py`): **91/95
+  strict match (95.8%)**, **95/95 match+partial (100.0%)**, 0 missing, 0
+  contradictions, 0 `pipeline_failed` (2 `unresolved` reference shapes:
+  `008-F003`, `067-F004`). Five agreements (`011`, `002`, `003`, `010`, `057`)
+  scored 100.0% strict match; `008` preserved redacted margins as `null`.
+  Total new spend ~\$5.89 (grand cumulative Dec 16 + Dec 19: \$12.0395 across
+  1,116 requests). Report:
+  [2026-12-19 8/8 report](evaluations/2026-12-19-golden-full-architecture-8of8.md).
+- Verified **477 passing tests** (`uv run --no-sync python -m pytest -q`),
+  `git diff --check` clean, and 100% byte-identical SHA-256 integrity across
+  `raw_documents/` (107 files) and `evaluations/ground_truth/` (26 files).
 
 ### Full architecture completion — 2026-12-16
 

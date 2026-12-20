@@ -345,12 +345,22 @@ def make_server(workbench, port=0):
     return ThreadingHTTPServer(('127.0.0.1',port),Handler)
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--port',type=int,default=60900)
-    args = parser.parse_args()
+    parser.add_argument('--port', type=int, default=60900)
+    parser.add_argument(
+        '--trace-root',
+        default=None,
+        help='Directory containing run trace folders (default: tmp/runs).',
+    )
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
     project = Path(__file__).resolve().parents[2]
-    workbench = Workbench(project)
+    workbench = Workbench(project, trace_root=args.trace_root)
     server = None
     try:
         server = make_server(workbench,args.port)

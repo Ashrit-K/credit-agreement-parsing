@@ -316,3 +316,28 @@ def test_http_requires_same_origin_token_and_host(project):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_cli_trace_root_parses_and_loads_nested_runs(project):
+    from credit_agreement_extractor.workbench import build_parser
+
+    parser = build_parser()
+    default_args = parser.parse_args([])
+    assert default_args.port == 60900
+    assert default_args.trace_root is None
+
+    nested = project / 'tmp/runs/eval-suite/traces'
+    run_dir = nested / 'golden-ds-011'
+    run_dir.mkdir(parents=True)
+    (run_dir / 'events.jsonl').write_text(
+        json.dumps({'stage': 'D4', 'event': 'stage_finished', 'status': 'completed'}) + '\n'
+    )
+    args = parser.parse_args(['--port', '60905', '--trace-root', str(nested)])
+    assert args.port == 60905
+    assert args.trace_root == str(nested)
+
+    w = Workbench(project, trace_root=args.trace_root)
+    try:
+        assert [r['run_id'] for r in w.runs()] == ['golden-ds-011']
+    finally:
+        w.close()

@@ -56,7 +56,7 @@ def load_run_review(run_id: str, *, trace_root: str | Path = 'tmp/runs') -> dict
     # Avoid interpreting user-supplied paths in snapshot payloads as files to
     # read. Only the already-captured JSON files are loaded, in capture order.
     for path in sorted(debug.glob('*.json'), key=lambda p: (p.stat().st_mtime_ns, p.name)):
-        if not re.match(r'^(?:A(?:[1-9]|10|11|3\.1)?|B[1-6]|C|D[1-4])-(?:input|output|request|response|final|validation|evidence|manifest)', path.name):
+        if not re.match(r'^(?:A(?:[1-9]|10|11|3\.1)?|B[1-6]|C|E(?:1(?:\.1)?|2|3)|D[1-4])-(?:input|output|request|response|final|validation(?:-error)?|evidence|manifest|index|lookup)', path.name):
             continue
         if path.is_symlink():
             raise ValueError('Debug snapshots must not be symbolic links.')

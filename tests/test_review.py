@@ -497,3 +497,26 @@ console.log(JSON.stringify(initial));
     else:
         assert 'B3 selected this passage group; B4 indexes' in rendered['results']
         assert 'B2 proposals' in rendered['results']
+
+
+def test_load_run_review_includes_stage_e_snapshots(tmp_path):
+    from credit_agreement_extractor.review import build_stage_review, load_run_review
+
+    run_dir = tmp_path / 'stage-e-run'
+    debug_dir = run_dir / 'debug'
+    debug_dir.mkdir(parents=True)
+    (run_dir / 'events.jsonl').write_text(
+        json.dumps({'stage': 'E1', 'event': 'stage_finished', 'status': 'completed'}) + '\n'
+    )
+    (debug_dir / 'E1-index-001.json').write_text(json.dumps({'definitions': [{'term': 'EBITDA'}]}))
+    (debug_dir / 'E1.1-output-001.json').write_text(json.dumps({'count': 1}))
+    (debug_dir / 'E2-output-001.json').write_text(json.dumps({'matched_terms': {'direct': ['EBITDA']}}))
+    (debug_dir / 'E3-lookup-001.json').write_text(json.dumps({'found': [], 'not_found': ['MissingTerm']}))
+
+    loaded = load_run_review('stage-e-run', trace_root=tmp_path)
+    names = {s['filename'] for s in loaded['snapshots']}
+    assert {'E1-index-001.json', 'E1.1-output-001.json', 'E2-output-001.json', 'E3-lookup-001.json'} <= names
+    stages = build_stage_review(loaded)
+    assert len(stages['E1']['events']) == 1
+    assert stages['E1.1']['return_value'] == {'count': 1}
+    assert stages['E2']['return_value'] == {'matched_terms': {'direct': ['EBITDA']}}

@@ -115,6 +115,110 @@ extraction arrays). Otherwise set need_definitions to [] and return the complete
 If a requested term is listed in definitions_not_found, do not guess its meaning—note it in
 issues if material."""
 
+WIRE_FORMAT_NOTE = (
+    "\nEvidence layout: evidence.topics maps each topic to passage groups of "
+    "evidence_item_ids and context_item_ids; look up each item_id's original text, "
+    "pages, and headings in evidence.items (shared with relevant_definitions)."
+)
+
+
+def _render_table_fallback(item: dict) -> str:
+    text = item.get('text')
+    if isinstance(text, str) and text.strip():
+        return text
+    table_data = item.get('table_data')
+    if isinstance(table_data, dict):
+        grid = table_data.get('grid')
+        if isinstance(grid, list):
+            rows = []
+            for row in grid:
+                if isinstance(row, list):
+                    cells = [
+                        ' '.join(str(cell.get('text') or '').split())
+                        if isinstance(cell, dict) else ''
+                        for cell in row
+                    ]
+                    if any(cells):
+                        rows.append(' | '.join(cells))
+            if rows:
+                return '\n'.join(rows)
+    return text if isinstance(text, str) else ''
+
+
+def _compact_wire_item(item: dict) -> dict:
+    compact: dict = {
+        'text': _render_table_fallback(item),
+        'pages': list(item.get('pages') or []),
+    }
+    headings = [
+        str(h.get('text')).strip()
+        for h in (item.get('heading_path') or [])
+        if isinstance(h, dict) and str(h.get('text') or '').strip()
+    ]
+    if headings:
+        compact['headings'] = headings
+    return compact
+
+
+def _compact_evidence_for_llm(
+    packet: dict,
+    relevant_definitions: list[dict] | None = None,
+) -> tuple[dict, list[dict] | None]:
+    """Losslessly compact B5 evidence + Stage E definitions for the LLM wire.
+
+    Deduplicates repeated source items across overlapping topic groups/context
+    and definitions into a single canonical `evidence.items` map, strips raw
+    Docling `table_data` cell-geometry bloat (preserving rendered table text),
+    compacts `heading_path` objects to heading strings, and omits `container_path`.
+    Persisted B5 artifacts and D4 `source_evidence` stay completely untouched.
+    """
+    compact_items: dict[str, dict] = {}
+    compact_topics: dict[str, list[dict]] = {}
+    for topic, groups in (packet.get('topics') or {}).items():
+        compact_groups: list[dict] = []
+        for group in groups:
+            for role in ('evidence', 'context'):
+                for item in group.get(role) or []:
+                    item_id = item.get('item_id')
+                    if isinstance(item_id, str) and item_id not in compact_items:
+                        compact_items[item_id] = _compact_wire_item(item)
+            compact_groups.append({
+                'group_id': group.get('group_id'),
+                'evidence_item_ids': list(group.get('evidence_item_ids') or []),
+                'context_item_ids': list(group.get('context_item_ids') or []),
+            })
+        compact_topics[topic] = compact_groups
+
+    compact_defs: list[dict] | None = None
+    if relevant_definitions is not None:
+        compact_defs = []
+        for defn in relevant_definitions:
+            for role in ('evidence', 'context'):
+                for item in defn.get(role) or []:
+                    item_id = item.get('item_id')
+                    if isinstance(item_id, str) and item_id not in compact_items:
+                        compact_items[item_id] = _compact_wire_item(item)
+            entry: dict = {
+                'term': defn.get('term'),
+                'evidence_item_ids': list(defn.get('evidence_item_ids') or []),
+            }
+            if defn.get('aliases'):
+                entry['aliases'] = list(defn['aliases'])
+            if defn.get('context_item_ids'):
+                entry['context_item_ids'] = list(defn['context_item_ids'])
+            if defn.get('cross_references'):
+                entry['cross_references'] = list(defn['cross_references'])
+            compact_defs.append(entry)
+
+    compact_evidence: dict = {
+        'source_sha256': packet.get('source_sha256'),
+        'topics': compact_topics,
+        'items': compact_items,
+    }
+    if 'requested_topics' in packet:
+        compact_evidence['requested_topics'] = list(packet['requested_topics'])
+    return compact_evidence, compact_defs
+
 
 class CreditTermsWithLookup(CreditTerms):
     """Turn-level model schema enabling bounded E3 definition lookup before D3."""
@@ -213,12 +317,19 @@ class BoundedExtractionSpecialist:
             schema_model = self.lookup_model if allow_lookup else self.output_model
             schema = schema_model.model_json_schema()
             sname = self.lookup_schema_name if allow_lookup else self.schema_name
-            system_text = self.system_prompt + (LOOKUP_ADDENDUM if allow_lookup else '')
-            req = {'evidence': packet, 'output_schema': schema}
+            system_text = (
+                self.system_prompt
+                + WIRE_FORMAT_NOTE
+                + (LOOKUP_ADDENDUM if allow_lookup else '')
+            )
+            compact_evidence, compact_defs = _compact_evidence_for_llm(
+                packet, relevant_definitions if has_definitions else None,
+            )
+            req = {'evidence': compact_evidence, 'output_schema': schema}
             if reference_context:
                 req.update(reference_context)
             if has_definitions:
-                req['relevant_definitions'] = relevant_definitions
+                req['relevant_definitions'] = compact_defs
                 req['available_defined_terms'] = available_defined_terms
                 if not_found_terms:
                     req['definitions_not_found'] = list(not_found_terms)
