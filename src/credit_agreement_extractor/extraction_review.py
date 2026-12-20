@@ -13,11 +13,13 @@ import gzip
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import re
 import secrets
 import sqlite3
 import subprocess
+import tempfile
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -37,7 +39,10 @@ class ReviewWorkspace:
         raw = self.draft_path.read_bytes()
         self.draft_sha256 = hashlib.sha256(raw).hexdigest()
         self.draft = json.loads(raw)
-        if self.draft.get('schema_version') != 'extraction-reference-draft-v1':
+        if self.draft.get('schema_version') not in (
+            'extraction-reference-draft-v1',
+            'extraction-reference-draft-v2',
+        ):
             raise ValueError('Unsupported extraction draft format.')
         golden = json.loads((self.root / 'evaluations/golden_documents.json').read_text())
         allowed = {d['id']: d['path'] for d in golden['documents']}
@@ -173,6 +178,109 @@ class ReviewWorkspace:
         return source, raw
 
 
+def promote_certified_gold(workspace: ReviewWorkspace, destination: Path) -> dict:
+    """Export only human-approved/edited SQLite review decisions into a frozen certified-gold JSON snapshot.
+
+    Refuses to promote unreviewed drafts (raises ValueError when zero approved/edited facts exist)
+    and fails closed (Conflict) if the underlying draft or any golden source changed since load.
+    """
+    workspace.check_draft()
+    for doc_id in workspace.documents:
+        workspace.source(doc_id)
+
+    state = workspace.state()
+    decisions = state['decisions']
+    approved_by_doc: dict[str, list[dict]] = {doc_id: [] for doc_id in workspace.documents}
+    approved_count = 0
+
+    for fact_id, rec in sorted(decisions.items()):
+        if not rec.get('approved_for_reference'):
+            continue
+        if rec.get('decision') not in ('approved', 'edited'):
+            continue
+        if rec.get('reviewer') != 'local_human':
+            continue
+        if rec.get('draft_sha256') != workspace.draft_sha256:
+            raise Conflict(f'Decision for {fact_id} belongs to a different draft SHA-256.')
+        doc_id = rec['document_id']
+        if doc_id not in approved_by_doc:
+            raise ValueError(f'Decision for {fact_id} references unknown document {doc_id}.')
+        orig_fact = workspace.facts[fact_id][1] if fact_id in workspace.facts else {}
+        fact_entry = {
+            'fact_id': fact_id,
+            'field': rec['field'],
+            'proposed_value': rec['value'],
+            'value_status': rec.get('value_status', 'human_verified'),
+            'review_status': 'human_approved',
+            'decision': rec['decision'],
+            'reviewer': rec['reviewer'],
+            'reviewed_at': rec.get('updated_at'),
+            'revision': rec['revision'],
+            'notes': rec.get('notes', ''),
+            'is_added': bool(rec.get('is_added')),
+            'evidence': rec['evidence'],
+        }
+        if orig_fact.get('specialist'):
+            fact_entry['specialist'] = orig_fact['specialist']
+        approved_by_doc[doc_id].append(fact_entry)
+        approved_count += 1
+
+    if approved_count == 0:
+        raise ValueError(
+            'No human-approved or human-edited facts found; refusing to promote an unreviewed draft to certified gold.'
+        )
+
+    documents_out = []
+    for doc in workspace.draft['documents']:
+        doc_id = doc['document_id']
+        doc_facts = approved_by_doc[doc_id]
+        if not doc_facts:
+            continue
+        documents_out.append({
+            'document_id': doc_id,
+            'source_path': doc['source_path'],
+            'source_sha256': doc['source_sha256'],
+            'canonical_json_path': doc.get('canonical_json_path'),
+            'canonical_json_sha256': doc.get('canonical_json_sha256'),
+            'review_status': 'human_approved',
+            'reviewer': 'local_human',
+            'facts': doc_facts,
+        })
+
+    snapshot = {
+        'schema_version': 'extraction-certified-gold-v1',
+        'reference_tier': 'human_approved',
+        'scoring_eligible': True,
+        'scoring_eligible_for_certified_gold': True,
+        'promoted_at': datetime.now(timezone.utc).isoformat(),
+        'source_draft_path': str(workspace.draft_path),
+        'source_draft_sha256': workspace.draft_sha256,
+        'source_draft_schema_version': workspace.draft.get('schema_version'),
+        'approved_fact_count': approved_count,
+        'document_count': len(documents_out),
+        'boundary': 'Offline human-certified gold reference snapshot. Never load into pipeline/model execution.',
+        'documents': documents_out,
+    }
+
+    dest = Path(destination)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    rendered = json.dumps(snapshot, indent=2, ensure_ascii=False, allow_nan=False) + '\n'
+    fd, tmp_name = tempfile.mkstemp(prefix=f'.{dest.name}.', suffix='.tmp', dir=dest.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            fh.write(rendered)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, dest)
+    except BaseException:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+    snapshot['snapshot_sha256'] = hashlib.sha256(dest.read_bytes()).hexdigest()
+    return snapshot
+
+
 def handler_for(workspace):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -248,9 +356,18 @@ def main():
     parser.add_argument('--root', type=Path, default=Path.cwd())
     parser.add_argument('--draft', type=Path, default=Path('evaluations/ground_truth/extraction_drafts/2026-10-04/reference.draft.json'))
     parser.add_argument('--port', type=int, default=60902)
+    parser.add_argument('--promote', type=Path, default=None, help='Export human-approved decisions into a frozen certified-gold JSON snapshot and exit.')
     args = parser.parse_args()
     draft = args.draft if args.draft.is_absolute() else args.root / args.draft
     workspace = ReviewWorkspace(args.root, draft)
+    if args.promote is not None:
+        dest = args.promote if args.promote.is_absolute() else args.root / args.promote
+        snapshot = promote_certified_gold(workspace, dest)
+        print(
+            f"Promoted {snapshot['approved_fact_count']} human-approved facts across {snapshot['document_count']} documents to {dest} (sha256={snapshot['snapshot_sha256']})",
+            flush=True,
+        )
+        return
     server = ThreadingHTTPServer(('127.0.0.1', args.port), handler_for(workspace))
     print(f'Extraction reference review: http://127.0.0.1:{server.server_port}/', flush=True)
     try:

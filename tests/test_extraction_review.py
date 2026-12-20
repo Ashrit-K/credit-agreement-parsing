@@ -8,7 +8,12 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from credit_agreement_extractor.extraction_review import ReviewWorkspace, Conflict, handler_for
+from credit_agreement_extractor.extraction_review import (
+    Conflict,
+    ReviewWorkspace,
+    handler_for,
+    promote_certified_gold,
+)
 
 
 @pytest.fixture
@@ -132,3 +137,55 @@ def test_http_write_requires_origin_and_token(workspace):
         assert call('GET', '/api/state')[0] == 200
     finally:
         server.shutdown(); server.server_close(); thread.join()
+
+
+def test_promote_certified_gold_refuses_unreviewed_or_rejected_draft(workspace, tmp_path):
+    dest = tmp_path / 'certified_gold.json'
+    with pytest.raises(ValueError, match='No human-approved'):
+        promote_certified_gold(workspace, dest)
+    assert not dest.exists()
+
+    # Rejected and skipped decisions still cannot be promoted
+    workspace.save(request(workspace, decision='rejected', notes='Wrong'))
+    with pytest.raises(ValueError, match='No human-approved'):
+        promote_certified_gold(workspace, dest)
+    assert not dest.exists()
+
+
+def test_promote_certified_gold_exports_only_approved_and_edited_facts(workspace, tmp_path):
+    # Approve existing fact and add a human-edited manual fact
+    workspace.save(request(workspace, decision='edited', value='Verified Borrower Ltd.', notes='Fixed suffix'))
+    workspace.save(request(
+        workspace,
+        fact_id='manual-fee-1',
+        decision='edited',
+        field='fees.standby',
+        value=0.01,
+        evidence=[{'source_text': 'Standby fee 1%', 'pdf_pages': [2], 'item_id': '#/texts/22'}],
+    ))
+    dest = tmp_path / 'certified' / 'gold.json'
+    snapshot = promote_certified_gold(workspace, dest)
+
+    assert dest.is_file()
+    loaded = json.loads(dest.read_text())
+    assert loaded['schema_version'] == 'extraction-certified-gold-v1'
+    assert loaded['reference_tier'] == 'human_approved'
+    assert loaded['scoring_eligible'] is True
+    assert loaded['scoring_eligible_for_certified_gold'] is True
+    assert loaded['source_draft_sha256'] == workspace.draft_sha256
+    assert loaded['approved_fact_count'] == 2
+    assert snapshot['approved_fact_count'] == 2
+    facts = loaded['documents'][0]['facts']
+    by_id = {f['fact_id']: f for f in facts}
+    assert by_id['011-F001']['proposed_value'] == 'Verified Borrower Ltd.'
+    assert by_id['011-F001']['review_status'] == 'human_approved'
+    assert by_id['011-F001']['reviewer'] == 'local_human'
+    assert by_id['manual-fee-1']['proposed_value'] == 0.01
+    assert by_id['manual-fee-1']['field'] == 'fees.standby'
+
+
+def test_promote_certified_gold_fails_closed_when_draft_or_source_changes(workspace, tmp_path):
+    workspace.save(request(workspace, decision='approved'))
+    workspace.sources['011'].write_bytes(b'tampered')
+    with pytest.raises(Conflict):
+        promote_certified_gold(workspace, tmp_path / 'gold.json')
