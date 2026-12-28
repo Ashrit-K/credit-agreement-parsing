@@ -15,7 +15,13 @@ from .definitions import DefinitionsIndexArtifact, build_definitions_index
 from .evidence import EvidenceArtifact, retrieve_evidence
 from .orchestrator import extract_credit_terms
 from .runner import run_pipeline
-from .llm import OpenCodeClient, LlmResponse, LlmError
+from .llm import OpenCodeClient, OpenRouterClient, default_llm_client, LlmResponse, LlmError
+from .stages import (
+    CANONICAL_STAGES,
+    CANONICAL_TO_LEGACY,
+    LEGACY_TO_CANONICAL,
+    normalize_stage,
+)
 from .tracing import summarize_run
 
 __all__ = [
@@ -23,7 +29,8 @@ __all__ = [
     "DefinitionsIndexArtifact", "build_definitions_index",
     "EvidenceArtifact", "retrieve_evidence",
     "TopicClassificationArtifact", "reflect_topics", "TopicMapArtifact", "build_topic_map",
-    "OpenCodeClient", "LlmResponse", "LlmError",
+    "OpenCodeClient", "OpenRouterClient", "default_llm_client", "LlmResponse", "LlmError",
+    "CANONICAL_STAGES", "CANONICAL_TO_LEGACY", "LEGACY_TO_CANONICAL", "normalize_stage",
     "summarize_run",
     "ConversionArtifact",
     "ChunkArtifact",

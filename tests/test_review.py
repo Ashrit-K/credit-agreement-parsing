@@ -358,8 +358,8 @@ def current_snapshots():
 def test_current_review_uses_explicit_layout_and_ignores_stale_guesses():
     result = build_topic_review(current_snapshots())
     assert result['pipeline_layout'] == 'stage-b-v2'
-    assert result['classification_stage'] == 'B2'
-    assert result['map_stage'] == 'B3'
+    assert result['classification_stage'] == 'S2.2'
+    assert result['map_stage'] == 'S2.3'
     assert result['chunks'][0]['proposed_topics'] == []
     assert result['chunks'][0]['rule_evidence'] is None
     assert result['passage_topics']['interest_and_fees'][0]['evidence_items'][0]['pages'] == [3]
@@ -474,8 +474,8 @@ document.getElementById('run-data').textContent=JSON.stringify(INPUT);
     checks = r'''
 function visible(element){return [element.textContent,...(element.children||[]).map(visible)].join(' ')}
 const initial={controls:document.getElementById('stage').options.map(o=>o.textContent),source:visible(document.getElementById('source')),results:visible(document.getElementById('classification'))};
-stage='B2';selected=null;render();initial.classification=visible(document.getElementById('classification'));initial.classificationSource=visible(document.getElementById('source'));
-if(currentLayout){stage='B4';render();initial.pending=visible(document.getElementById('source'));stage='B1';topic='__all';selected=null;render();initial.chunk=visible(document.getElementById('source'))}
+stage=classificationStage;selected=null;render();initial.classification=visible(document.getElementById('classification'));initial.classificationSource=visible(document.getElementById('source'));
+if(currentLayout){stage='S2.4';render();initial.pending=visible(document.getElementById('source'));stage='S2.1';topic='__all';selected=null;render();initial.chunk=visible(document.getElementById('source'))}
 console.log(JSON.stringify(initial));
 '''
     result = subprocess.run([node, '-'], input='const INPUT='+json.dumps(data)+';\n'+harness+script+checks,
@@ -486,10 +486,12 @@ console.log(JSON.stringify(initial));
         return
     assert 'Interest payable in arrears.' in rendered['source']
     if current:
-        assert 'B2 · LLM classifications' in rendered['controls']
-        assert 'B3 · Topic map' in rendered['controls']
+        assert 'S2.2 · LLM classifications' in rendered['controls']
+        assert 'S2.3 · Topic map' in rendered['controls']
+        assert 'S3 · Definitions' in rendered['controls']
+        assert 'LLM · Shared LLM Gateway' in rendered['controls']
         assert not any('Heuristic' in option for option in rendered['controls'])
-        assert 'B2 selected this passage group; B3 indexes' in rendered['results']
+        assert 'S2.2 selected this passage group; S2.3 indexes' in rendered['results']
         assert 'B2 proposals' not in rendered['results']
         assert 'B2 proposals' not in rendered['classification']
         assert 'No output recorded for this run.' in rendered['pending']

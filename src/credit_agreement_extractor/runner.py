@@ -4,6 +4,7 @@ from tempfile import mkdtemp
 
 from .chunking import build_chunks
 from .conversion import convert_document
+from .llm import default_llm_client
 from .orchestrator import extract_credit_terms
 from .topic_map import build_topic_map
 from .topic_reflection import reflect_topics
@@ -11,7 +12,8 @@ from .tracing import current_trace, traced
 
 
 @traced('pipeline')
-def run_pipeline(path: str | Path, *, client=None, model='deepseek-v4-pro',
+def run_pipeline(path: str | Path, *, client=None, provider: str | None = None,
+                 model='deepseek-v4-pro',
                  reasoning_effort='high', classification_model=None,
                  classification_reasoning_effort='medium', use_hierarchy=True, reuse_cache=True,
                  use_definitions=True, specialists=None,
@@ -28,6 +30,8 @@ def run_pipeline(path: str | Path, *, client=None, model='deepseek-v4-pro',
     """
     if not isinstance(reuse_cache, bool):
         raise ValueError('reuse_cache must be a boolean.')
+    if client is None and provider is not None:
+        client = default_llm_client(provider=provider)
     options = dict(debug=debug, run_id=current_trace().run_id, trace_root=trace_root)
     # A local server may start from any directory. Explicit roots avoid changing
     # the process cwd (unsafe while another thread handles HTTP requests).

@@ -26,7 +26,7 @@ def test_real_fresh_chain_bypasses_a_and_b_checkpoints_without_overwriting(tmp_p
         classifications = 0
         extractions = 0
         def complete(self, system, request, **options):
-            if 'output_schema' not in request:
+            if 'chunks' in request:
                 self.classifications += 1
                 return OfflineClient().complete(system, request, **options)
             self.extractions += 1
@@ -66,7 +66,7 @@ def test_real_stage_chain_from_controller_to_readable_result(tmp_path, monkeypat
                         convert_document(path,converter=RecordingConverter(),**kw))
     class CombinedOfflineClient:
         def complete(self, system, request, **options):
-            if 'output_schema' not in request:
+            if 'chunks' in request:
                 return OfflineClient().complete(system,request,**options)
             payload={'parties':[{'party_id':'p1','name':'Example Borrower, LLC',
                 'roles':['borrower'],'status':'supported','evidence_item_ids':['#/texts/1']}],
@@ -83,7 +83,7 @@ def test_real_stage_chain_from_controller_to_readable_result(tmp_path, monkeypat
             break
         time.sleep(.01)
     assert data['job']['status']=='completed',data['job']
-    assert {'A1','A8','A11','B1','B2','B3','B4','B5','D1','D2','D3','D4'} <= {
+    assert {'S1.1','S1.8','S1.11','S2.1','S2.2','S2.3','S2.4','S2.5','S4.1','S4.2','S4.3','S4.4'} <= {
         event.get('stage') for event in data['events']}
     assert data['result']['source_evidence']['#/texts/1']['text']
     assert data['result']['parties'][0]['name']=='Example Borrower, LLC'

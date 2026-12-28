@@ -11,6 +11,12 @@ import json
 from pathlib import Path
 import re
 
+from .stages import (
+    CANONICAL_STAGES,
+    LEGACY_STAGES,
+    SNAPSHOT_FILENAME_RE,
+    stage_aliases,
+)
 from .tracing import safe_data
 
 
@@ -23,13 +29,18 @@ def review_layout(data: dict) -> str:
         return False
     if data.get('pipeline_layout') == 'stage-b-v2' or marked(data.get('job')):
         return 'stage-b-v2'
-    if any(event.get('stage') in ('B2', 'B3')
+    if any(event.get('stage') in ('S2.2', 'S2.3', 'B2', 'B3')
            and event.get('event') == 'pipeline_layout' and marked(event)
            for event in data.get('events', [])):
         return 'stage-b-v2'
     for snapshot in data.get('snapshots', []):
-        if snapshot['filename'].startswith(('B2-input-artifacts-', 'B2-final-',
-                                            'B2-output-', 'B3-final-', 'B3-output-')):
+        name = snapshot['filename']
+        if name.startswith(('S2.2-', 'S2.3-', 'S2.4-', 'S2.5-', 'S3.', 'S4.')):
+            return 'stage-b-v2'
+        if name.startswith(('S2.2-input-artifacts-', 'S2.2-final-', 'S2.2-output-',
+                            'S2.3-final-', 'S2.3-output-',
+                            'B2-input-artifacts-', 'B2-final-',
+                            'B2-output-', 'B3-final-', 'B3-output-')):
             value = snapshot['data']
             if marked(value) or any(marked(value.get(key)) for key in (
                     'topic_passages_json_path', 'topic_classifications_json_path',
@@ -56,7 +67,7 @@ def load_run_review(run_id: str, *, trace_root: str | Path = 'tmp/runs') -> dict
     # Avoid interpreting user-supplied paths in snapshot payloads as files to
     # read. Only the already-captured JSON files are loaded, in capture order.
     for path in sorted(debug.glob('*.json'), key=lambda p: (p.stat().st_mtime_ns, p.name)):
-        if not re.match(r'^(?:A(?:[1-9]|10|11|3\.1)?|B[1-6]|C|E(?:1(?:\.1)?|2|3)|D[1-4])-(?:input|output|request|response|final|validation(?:-error)?|evidence|manifest|index|lookup)', path.name):
+        if not SNAPSHOT_FILENAME_RE.fullmatch(path.name):
             continue
         if path.is_symlink():
             raise ValueError('Debug snapshots must not be symbolic links.')
@@ -90,13 +101,25 @@ def render_run_review(data: dict) -> str:
     # second time. Keep only model exchanges and the source manifest alongside
     # the view model so the browser stays responsive on longer agreements.
     compact = []
+    if data['pipeline_layout'] == 'stage-b-v2':
+        exchange_prefixes = (
+            tuple(stage + suffix for stage in ('S2.2', 'B2', 'S3.1', 'E1')
+                  for suffix in ('-request-', '-response-', '-validation-error-'))
+            + ('LLM-request-', 'LLM-response-', 'C-request-', 'C-response-',
+               'S4.2-request-', 'S4.2-response-', 'S4.3-validation-',
+               'D2-request-', 'D2-response-', 'D3-validation-')
+        )
+    else:
+        exchange_prefixes = (
+            'B3-request-', 'B3-response-', 'B3-validation-error-',
+            'C-request-', 'C-response-',
+            'D2-request-', 'D2-response-', 'D3-validation-',
+        )
     for snapshot in data['snapshots']:
         name = snapshot['filename']
-        classification = 'B2' if data['pipeline_layout'] == 'stage-b-v2' else 'B3'
-        if name.startswith(tuple(classification + suffix for suffix in
-                                ('-request-', '-response-', '-validation-error-')) + ('C-request-', 'C-response-', 'D2-request-', 'D2-response-', 'D3-validation-')):
+        if name.startswith(exchange_prefixes):
             compact.append(snapshot)
-        elif name.startswith('A-output-artifacts-'):
+        elif name.startswith(('S1-output-artifacts-', 'A-output-artifacts-')):
             compact.append({'filename':name, 'data':{
                 'manifest_path':snapshot['data'].get('manifest_path', {})}})
     data['snapshots'] = compact
@@ -117,11 +140,12 @@ def build_model_exchanges(data: dict) -> list[dict]:
     Filename references avoid duplicating large model payloads in the export.
     """
     snapshots = data.get('snapshots', [])
-    classification_stage = 'B2' if review_layout(data) == 'stage-b-v2' else 'B3'
+    valid_stages = (('S2.2', 'B2', 'S3.1', 'E1', 'S4.2', 'D2')
+                    if review_layout(data) == 'stage-b-v2' else ('B3', 'D2'))
     exchanges = []
     for index, request in enumerate(snapshots):
         stage = request['filename'].split('-request-', 1)[0]
-        if stage not in (classification_stage, 'D2') or '-request-' not in request['filename']:
+        if stage not in valid_stages or '-request-' not in request['filename']:
             continue
         metadata = request['data']
         identity = {**metadata.get('_trace', {}), **metadata}
@@ -149,6 +173,7 @@ def build_model_exchanges(data: dict) -> list[dict]:
             if name.startswith(stage + '-response-') and response is None:
                 response = name
             if (name.startswith(stage + '-validation-error-') or
+                (stage == 'S4.2' and name.startswith('S4.3-validation-')) or
                 (stage == 'D2' and name.startswith('D3-validation-'))) and error is None:
                 error = name
         exchanges.append({'request': request['filename'],
@@ -165,47 +190,73 @@ def build_stage_review(data: dict) -> dict:
     """
     result = {}
     current = review_layout(data) == 'stage-b-v2'
-    for stage in ('A', 'A1', 'A2', 'A3', 'A3.1', 'A4', 'A5', 'A6', 'A7',
-                  'A8', 'A9', 'A10', 'A11', 'B1', 'B2', 'B3', 'B4', 'B5',
-                  'C', 'E1', 'E1.1', 'E2', 'E3', 'D1', 'D2', 'D3', 'D4'):
-        def last(prefix):
-            found = [s['data'] for s in data['snapshots']
-                     if s['filename'].startswith(prefix + '-')
-                     and not (prefix.endswith(('-input', '-output'))
-                              and s['filename'].startswith(prefix + '-artifacts-'))]
+
+    def collect(prefixes: tuple[str, ...], *, strip_signals: bool = False, span_paired: bool = False) -> dict:
+        def last(suffix: str):
+            found = [
+                s['data'] for s in data['snapshots']
+                if any(s['filename'].startswith(p + suffix + '-') for p in prefixes)
+                and not (suffix in ('-input', '-output')
+                         and any(s['filename'].startswith(p + suffix + '-artifacts-') for p in prefixes))
+            ]
             value = found[-1] if found else None
-            if value is not None and prefix.endswith('-artifacts'):
+            if value is not None and suffix.endswith('-artifacts'):
                 return {key: item for key, item in value.items() if key != '_trace'}
             return value
+
         inputs = {}
         # Some calls capture multiple argument artifacts in separate snapshots.
         # Merging fields retains their actual input files without duplicating
         # the repeated captures created by resuming the same run.
         for snapshot in data['snapshots']:
-            if snapshot['filename'].startswith(stage + '-input-artifacts-'):
+            if any(snapshot['filename'].startswith(p + '-input-artifacts-') for p in prefixes):
                 inputs.update({key: value for key, value in snapshot['data'].items()
-                               if key != '_trace' and not (current and stage == 'B2'
+                               if key != '_trace' and not (strip_signals
                                                           and key in ('signals', 'topic_signals_json_path'))})
-        result[stage] = {'input':last(stage + '-input'), 'input_artifacts':inputs,
-                         'output':last(stage + '-output-artifacts'),
-                         'return_value':last(stage + '-output'),
-                         'events':[event for event in data.get('events', []) if event.get('stage') == stage]}
-        if current and stage == 'B2' and result[stage]['output']:
-            result[stage]['output'] = {key: value for key, value in result[stage]['output'].items()
-                                       if key != 'topic_signals_json_path'}
-        if stage == 'C':
-            boundaries = [snapshot for snapshot in data['snapshots']
-                          if snapshot['filename'].startswith(('C-input-', 'C-output-'))
-                          and not snapshot['filename'].startswith(('C-input-artifacts-', 'C-output-artifacts-'))]
+        entry = {
+            'input': last('-input'),
+            'input_artifacts': inputs,
+            'output': last('-output-artifacts'),
+            'return_value': last('-output'),
+            'events': [event for event in data.get('events', []) if event.get('stage') in prefixes],
+        }
+        if strip_signals and entry['output']:
+            entry['output'] = {key: value for key, value in entry['output'].items()
+                               if key != 'topic_signals_json_path'}
+        if span_paired:
+            input_prefixes = tuple(p + '-input-' for p in prefixes)
+            output_prefixes = tuple(p + '-output-' for p in prefixes)
+            artifact_prefixes = tuple(p + suffix for p in prefixes
+                                      for suffix in ('-input-artifacts-', '-output-artifacts-'))
+            boundaries = [
+                snapshot for snapshot in data['snapshots']
+                if snapshot['filename'].startswith(input_prefixes + output_prefixes)
+                and not snapshot['filename'].startswith(artifact_prefixes)
+            ]
             span_id = (boundaries[-1]['data'].get('_trace') or {}).get('span_id') if boundaries else None
             if span_id:
                 # The latest boundary may finish before an earlier request, or
                 # have no response yet. Never pair independent "latest" values.
-                for field, prefix in (('input', 'C-input-'), ('return_value', 'C-output-')):
+                for field, match_prefixes in (('input', input_prefixes), ('return_value', output_prefixes)):
                     matching = [snapshot['data'] for snapshot in boundaries
-                                if snapshot['filename'].startswith(prefix)
+                                if snapshot['filename'].startswith(match_prefixes)
                                 and (snapshot['data'].get('_trace') or {}).get('span_id') == span_id]
-                    result[stage][field] = matching[-1] if matching else None
+                    entry[field] = matching[-1] if matching else None
+        return entry
+
+    if current:
+        for stage in CANONICAL_STAGES:
+            result[stage] = collect(
+                stage_aliases(stage),
+                strip_signals=(stage == 'S2.2'),
+                span_paired=(stage == 'LLM'),
+            )
+    for stage in LEGACY_STAGES:
+        result[stage] = collect(
+            (stage,),
+            strip_signals=(current and stage == 'B2'),
+            span_paired=(stage == 'C'),
+        )
     return result
 
 
@@ -220,16 +271,22 @@ def build_topic_review(data: dict) -> dict | None:
         matches = [s['data'] for s in data['snapshots'] if s['filename'].startswith(prefix + '-')]
         return matches[-1] if matches else None
 
-    chunks = (captured('B1-output-artifacts') or {}).get('chunks_json_path')
+    chunks = (captured('S2.1-output-artifacts') or captured('B1-output-artifacts') or {}).get('chunks_json_path')
     signals = (captured('B2-output-artifacts') or {}).get('topic_signals_json_path')
     layout = review_layout(data)
-    classification_stage, map_stage = ('B2', 'B3') if layout == 'stage-b-v2' else ('B3', 'B4')
-    final = captured(classification_stage + '-final')
-    topic_map = captured(map_stage + '-final')
-    use_b2 = layout != 'stage-b-v2' and (final or {}).get('profile', {}).get('use_b2', True)
+    if layout == 'stage-b-v2':
+        classification_stage, map_stage = 'S2.2', 'S2.3'
+        final = captured('S2.2-final') or captured('B2-final')
+        topic_map = captured('S2.3-final') or captured('B3-final')
+        use_b2 = False
+    else:
+        classification_stage, map_stage = 'B3', 'B4'
+        final = captured('B3-final')
+        topic_map = captured('B4-final')
+        use_b2 = (final or {}).get('profile', {}).get('use_b2', True)
     if not all((chunks, final, topic_map)) or (use_b2 and not signals):
         return None
-    canonical = (captured('A-output-artifacts') or {}).get('docling_json_path', {})
+    canonical = (captured('S1-output-artifacts') or captured('A-output-artifacts') or {}).get('docling_json_path', {})
     canonical_items = {item['self_ref']:item for section in ('texts', 'tables')
                        for item in canonical.get(section, []) if 'self_ref' in item}
     # A stale B2 snapshot in the run must not appear as input to a bypassed B3.

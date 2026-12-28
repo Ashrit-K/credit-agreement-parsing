@@ -15,9 +15,11 @@ import threading
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
+from .stages import is_canonical_stage
 from .tracing import atomic_json, safe_data
-from .workbench_data import (SNAPSHOT, checked_path, project_batches, project_stages,
-                             read_events, snapshot_metadata, summary)
+from .workbench_data import (SNAPSHOT, build_workbench_snapshot_index, checked_path,
+                             project_batches, project_stages, read_events,
+                             snapshot_metadata, summary)
 
 DEFAULTS = {'model':'deepseek-v4-pro', 'reasoning_effort':'high',
             'classification_model':'deepseek-v4.1-flash',
@@ -44,6 +46,7 @@ class Workbench:
         self._lock = threading.Lock()
         self._active = None
         self._history_cache = {}
+        self._snapshot_index_cache = {}
         self._source_hashes = None
         lock_path = checked_path(self.trace_root,'.workbench.lock')
         self._owner_lock = os.fdopen(os.open(lock_path,os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW,0o600),'r+')
@@ -106,7 +109,7 @@ class Workbench:
         document_id = None
         metadata_list = snapshot_metadata(folder)
         for metadata in metadata_list:
-            if not metadata['filename'].startswith('A-input-') or metadata['filename'].startswith('A-input-artifacts-'):
+            if not metadata['filename'].startswith(('S1-input-', 'A-input-')) or metadata['filename'].startswith(('S1-input-artifacts-', 'A-input-artifacts-')):
                 continue
             captured = self.snapshot(folder.name, metadata['filename'])
             args = captured.get('args',[]) if isinstance(captured,dict) else []
@@ -125,13 +128,13 @@ class Workbench:
         if document_id is None:
             for metadata in metadata_list:
                 name = metadata['filename']
-                if not name.startswith(('D1-input-','D1-output-','D4-output-')) or '-artifacts-' in name:
+                if not name.startswith(('S4.1-input-', 'S4.1-output-', 'S4.4-output-', 'D1-input-', 'D1-output-', 'D4-output-')) or '-artifacts-' in name:
                     continue
                 captured = self.snapshot(folder.name,name)
                 if not isinstance(captured,dict):
                     continue
                 digests = [captured.get('document_id')]
-                if name.startswith('D1-input-'):
+                if name.startswith(('S4.1-input-', 'D1-input-')):
                     digests += [arg.get('source_sha256') for arg in captured.get('args',[]) if isinstance(arg,dict)]
                 for digest in digests:
                     if not isinstance(digest,str) or not re.fullmatch(r'[a-f0-9]{64}',digest):
@@ -174,7 +177,7 @@ class Workbench:
         return result
 
     def start_job(self, settings):
-        from .llm import MODEL_ROUTES
+        from .llm import resolve_api_style
         if not isinstance(settings,dict) or set(settings)-set(DEFAULTS)-{'document_id'}:
             raise ValueError('Unknown run setting')
         document_id = settings.get('document_id')
@@ -186,16 +189,18 @@ class Workbench:
             if not isinstance(options[field],bool):
                 raise ValueError('Boolean setting required')
         for field in ('model','classification_model'):
-            if not isinstance(options[field],str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}',options[field]):
+            val = options[field]
+            if (not isinstance(val,str) or '..' in val or val.startswith('/') or val.endswith('/')
+                or not re.fullmatch(r'[A-Za-z0-9_.:/-]{1,120}',val)):
                 raise ValueError('Invalid model identifier')
-            if options[field] not in MODEL_ROUTES:
+            if resolve_api_style(val) is None:
                 raise ValueError('Model has no configured API route')
         for field in ('reasoning_effort','classification_reasoning_effort'):
             if options[field] not in ('none','minimal','low','medium','high','xhigh'):
                 raise ValueError('Invalid reasoning effort')
         for model, effort in [('model','reasoning_effort'),
                              ('classification_model','classification_reasoning_effort')]:
-            if MODEL_ROUTES[options[model]] == 'messages' and options[effort] not in ('none','high'):
+            if resolve_api_style(options[model]) == 'messages' and options[effort] not in ('none','high'):
                 raise ValueError('Messages accepts only none or high reasoning')
         with self._lock:
             if self._owner_lock.closed:
@@ -258,14 +263,35 @@ class Workbench:
         result_path = checked_path(folder,'result.json')
         result = safe_data(json.loads(result_path.read_text())) if result_path.is_file() else None
         if result is None:
-            for stage in ('D4','D1'):
+            for stage in ('S4.4', 'S4.1', 'D4', 'D1'):
                 candidates = [s for s in snapshots if s['filename'].startswith(stage+'-output-')
                               and not s['filename'].startswith(stage+'-output-artifacts-')]
                 if candidates:
                     result = self.snapshot(run_id,candidates[-1]['filename'])
                     break
+        debug = checked_path(folder, 'debug')
+        has_canonical = any(is_canonical_stage(s['stage']) for s in snapshots)
+        historical = (
+            job.get('status') == 'historical'
+            and job.get('pipeline_layout') != 'stage-b-v2'
+            and not has_canonical
+        )
+        index_sig = (
+            debug.stat().st_mtime_ns if debug.exists() else None,
+            tuple(s['filename'] for s in snapshots),
+            historical,
+        )
+        cached_index = self._snapshot_index_cache.get(run_id)
+        if cached_index and cached_index[0] == index_sig:
+            snapshot_labels, exchanges = cached_index[1]
+        else:
+            snapshot_labels, exchanges = build_workbench_snapshot_index(
+                folder, snapshots, historical=historical,
+            )
+            self._snapshot_index_cache[run_id] = (index_sig, (snapshot_labels, exchanges))
         return {'run_id':run_id,'job':job,'events':events,'stages':project_stages(events,job),
-                'snapshots':snapshots,'summary':summary(folder,run_id),'result':result,
+                'snapshots':snapshots,'snapshot_labels':snapshot_labels,'exchanges':exchanges,
+                'summary':summary(folder,run_id),'result':result,
                 'batches':project_batches(events)}
 
     def review(self, run_id):
@@ -304,8 +330,9 @@ def make_server(workbench, port=0):
                 if parts == ['']:
                     return self.respond(200,Path(__file__).with_name('workbench.html').read_text(),'text/html; charset=utf-8')
                 if parts == ['api','config']:
-                    from .llm import MODEL_ROUTES
-                    return self.respond(200,{'token':workbench.token,'defaults':DEFAULTS,'models':MODEL_ROUTES,
+                    from .llm import MODEL_ROUTES, resolve_api_style
+                    models = {m: resolve_api_style(m) for m in MODEL_ROUTES}
+                    return self.respond(200,{'token':workbench.token,'defaults':DEFAULTS,'models':models,
                         'routes':{'documents':'/api/documents','runs':'/api/runs','config':'/api/config'}})
                 if parts == ['api','documents']:
                     return self.respond(200,workbench.documents())

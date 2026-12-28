@@ -187,7 +187,8 @@ def test_evidence_manifest_snapshots_and_live_review(project,monkeypatch):
     assert next(s['data'] for s in seen[0]['snapshots'] if s['filename'].startswith('D2')) == {'original':'source'}
 
 
-def test_independent_overrides_and_invalid_settings(project):
+def test_independent_overrides_and_invalid_settings(project, monkeypatch):
+    monkeypatch.setenv('LLM_PROVIDER', 'opencode')
     w = Workbench(project,pipeline=lambda *a,**k:{})
     for options in [{'debug':'false'}, {'reasoning_effort':[]}, {'trace_root':'/tmp'},
                     {'model':'bad/model'}]:
@@ -262,7 +263,8 @@ def test_process_owner_excludes_second_controller_without_interrupting_job(proje
     replacement.close()
 
 
-def test_unroutable_models_and_messages_efforts_rejected_before_worker(project):
+def test_unroutable_models_and_messages_efforts_rejected_before_worker(project, monkeypatch):
+    monkeypatch.setenv('LLM_PROVIDER', 'opencode')
     w = Workbench(project,pipeline=lambda *a,**k: pytest.fail('must not invoke pipeline'))
     for options in [{'model':'not-a-real-model'}, {'classification_model':'not-a-real-model'},
                     {'model':'qwen3.8-flash','reasoning_effort':'medium'},
@@ -290,7 +292,8 @@ def test_saved_extraction_source_resolves_only_registered_pdf_hash(project):
     w.close()
 
 
-def test_http_requires_same_origin_token_and_host(project):
+def test_http_requires_same_origin_token_and_host(project, monkeypatch):
+    monkeypatch.setenv('LLM_PROVIDER', 'opencode')
     w = Workbench(project, pipeline=lambda *a, **k: {'ok':True})
     server = make_server(w)
     thread = threading.Thread(target=server.serve_forever, daemon=True)

@@ -18,25 +18,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument('path', help='Path to the credit agreement PDF, HTML, or HTM file.')
     parser.add_argument('-o', '--output', help='Write formatted JSON result to this file path instead of stdout.')
+    parser.add_argument('--provider', default=None, choices=['opencode', 'openrouter'],
+                        help='LLM gateway provider override (default: LLM_PROVIDER env or opencode).')
     parser.add_argument('--model', default='deepseek-v4-pro',
-                        help='Stage D extraction model (default: deepseek-v4-pro).')
+                        help='Stage 4 (S4.2) extraction model (default: deepseek-v4-pro).')
     parser.add_argument('--reasoning-effort', default='high',
                         choices=['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-                        help='Stage D reasoning effort (default: high).')
+                        help='Stage 4 (S4.2) reasoning effort (default: high).')
     parser.add_argument('--classification-model', default='deepseek-v4.1-flash',
-                        help='Stage B2 / Stage E1 model (default: deepseek-v4.1-flash).')
+                        help='Stage 2 (S2.2) / Stage 3 (S3.1) model (default: deepseek-v4.1-flash).')
     parser.add_argument('--classification-effort', default='medium',
                         choices=['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-                        help='Stage B2 / Stage E1 reasoning effort (default: medium).')
+                        help='Stage 2 (S2.2) / Stage 3 (S3.1) reasoning effort (default: medium).')
     parser.add_argument('--specialists', default=None,
-                        help='Comma-separated Stage D specialists (default: all 4). '
+                        help='Comma-separated Stage 4 specialists (default: all 4). '
                              'Options: core_terms,maturity_repayment,covenants,security_defaults.')
     parser.add_argument('--no-hierarchy', action='store_true',
-                        help='Disable the A10 hierarchy sidecar.')
+                        help='Disable the Stage 1 (S1.10) hierarchy sidecar.')
     parser.add_argument('--no-definitions', action='store_true',
-                        help='Disable Stage E definitions index and lookup.')
+                        help='Disable Stage 3 (S3.1–S3.4) definitions index and lookup.')
     parser.add_argument('--fresh', action='store_true',
-                        help='Bypass Stage A/B caches into a fresh isolated execution directory.')
+                        help='Bypass Stage 1/2 caches into a fresh isolated execution directory.')
     parser.add_argument('--debug', action='store_true',
                         help='Persist debug snapshots alongside basic JSONL traces.')
     parser.add_argument('--run-id', default=None,
@@ -44,7 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--trace-root', default='tmp/runs',
                         help='Directory for local JSONL telemetry and debug snapshots.')
     parser.add_argument('--generated-root', default=None,
-                        help='Optional root directory for generated A/B/D artifacts.')
+                        help='Optional root directory for generated pipeline artifacts.')
     parser.add_argument('--summary', action='store_true',
                         help='Print a compact run-telemetry summary to stderr after completion.')
     return parser
@@ -58,8 +60,10 @@ def main(argv: list[str] | None = None) -> int:
         specialists = tuple(s.strip() for s in args.specialists.split(',') if s.strip())
     run_id = args.run_id or (f'cli-{uuid4().hex[:10]}' if args.summary else None)
     try:
+        provider_options = {'provider': args.provider} if args.provider is not None else {}
         result = runner.run_pipeline(
             args.path,
+            **provider_options,
             model=args.model,
             reasoning_effort=args.reasoning_effort,
             classification_model=args.classification_model,
