@@ -47,7 +47,8 @@ def test_one_combined_call_persists_and_returns_real_cited_output(tmp_path):
     system, request, settings = client.calls[0]
     assert 'expert credit' in system.lower()
     assert 'Borrower' in json.dumps(request['evidence'])
-    assert 'output_schema' in request
+    assert 'output_schema' not in request
+    assert settings['json_schema'] is not None
     assert settings['model'] == 'chosen-model' and settings['reasoning_effort'] == 'high'
     assert result['status'] == 'completed' and result['schema_version'] == 1
     assert result['document_id'] == artifacts(tmp_path)[0].source_sha256
@@ -59,7 +60,7 @@ def test_one_combined_call_persists_and_returns_real_cited_output(tmp_path):
     snapshots = list((tmp_path/'runs/stage-d/debug').glob('*.json'))
     assert snapshots
     events = [json.loads(x) for x in (tmp_path/'runs/stage-d/events.jsonl').read_text().splitlines()]
-    assert {'D1', 'D2', 'D3', 'D4'} <= {e.get('stage') for e in events}
+    assert {'S4.1', 'S4.2', 'S4.3', 'S4.4'} <= {e.get('stage') for e in events}
 
 
 def test_invalid_output_retries_with_machine_feedback(tmp_path):
@@ -268,7 +269,7 @@ def test_multi_specialist_full_extraction_merges_and_cross_references(tmp_path):
         ]},
         {'chunk_id': 'chunk-1', 'topics': [
             {'topic': 'maturity_termination_extension', 'groups': [{'evidence_item_ids': ['#/texts/1'], 'context_item_ids': []}]},
-            {'topic': 'repayment_and_prepayment.call_protection', 'groups': [{'evidence_item_ids': ['#/texts/1'], 'context_item_ids': []}]},
+            {'topic': 'repayment_and_prepayment', 'groups': [{'evidence_item_ids': ['#/texts/1'], 'context_item_ids': []}]},
         ]},
         {'chunk_id': 'chunk-2', 'topics': [
             {'topic': 'covenants', 'groups': [{'evidence_item_ids': ['#/texts/2'], 'context_item_ids': []}]},

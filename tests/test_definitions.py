@@ -308,4 +308,120 @@ def test_stage_d_uses_e2_and_bounded_e3_lookup_and_cites_definitions(tmp_path):
     assert manifest['definitions_used']['looked_up_terms'] == ['Consolidated EBITDA']
     assert manifest['definitions_used']['not_found_terms'] == ['Missing Term']
     events = [json.loads(line) for line in (tmp_path / 'runs/e-d-e2e/events.jsonl').read_text().splitlines()]
-    assert {'E1', 'E1.1', 'E2', 'E3', 'D1', 'D2', 'D3', 'D4'} <= {e.get('stage') for e in events}
+    assert {'S3.1', 'S3.2', 'S3.3', 'S3.4', 'S4.1', 'S4.2', 'S4.3', 'S4.4'} <= {e.get('stage') for e in events}
+
+
+def test_s3_wire_compaction_prompt_hygiene_and_batch_packing():
+    from credit_agreement_extractor.definitions import (
+        PROMPT_VERSION,
+        SYSTEM_PROMPT,
+        WIRE_FORMAT,
+        compact_and_batch_definition_groups,
+    )
+
+    assert PROMPT_VERSION == 'e1-definitions-index-v2'
+    assert WIRE_FORMAT == 's3.1-compact-v1'
+    assert 'allowed_item_ids' not in SYSTEM_PROMPT
+    assert 'passages' in SYSTEM_PROMPT and 'items' in SYSTEM_PROMPT
+    for line in SYSTEM_PROMPT.splitlines():
+        if not line:
+            continue
+        assert line.startswith('- ') or line.startswith('Identify ') or line.endswith(':'), line
+
+    shared_leadin = {
+        'item_id': '#/texts/1',
+        'text': 'Section 1.01 Defined Terms.',
+        'pages': [10],
+        'heading_path': [{'item_id': '#/texts/0', 'depth': 1, 'text': 'ARTICLE I DEFINITIONS'}],
+        'container_path': ['#/body'],
+    }
+    table_item = {
+        'item_id': '#/tables/0',
+        'text': '',
+        'pages': [11],
+        'heading_path': [{'item_id': '#/texts/0', 'depth': 1, 'text': 'ARTICLE I DEFINITIONS'}],
+        'container_path': ['#/body'],
+        'table_data': {
+            'grid': [
+                [{'text': 'Level', 'bbox': [0, 0, 10, 10]}, {'text': 'Margin', 'bbox': [10, 0, 20, 10]}],
+                [{'text': 'I', 'bbox': [0, 10, 10, 20]}, {'text': '2.00%', 'bbox': [10, 10, 20, 20]}],
+            ],
+        },
+    }
+    groups = [
+        {
+            'group_id': 'passage-' + 'a' * 64,
+            'source_chunk_ids': ['chunk-000010'],
+            'evidence_pages': [11],
+            'context_pages': [10],
+            'evidence_item_ids': ['#/tables/0'],
+            'context_item_ids': ['#/texts/1'],
+            'evidence': [table_item],
+            'context': [shared_leadin],
+        },
+        {
+            'group_id': 'passage-' + 'b' * 64,
+            'source_chunk_ids': ['chunk-000010'],
+            'evidence_pages': [11],
+            'context_pages': [10],
+            'evidence_item_ids': ['#/texts/2'],
+            'context_item_ids': ['#/texts/1'],
+            'evidence': [{
+                'item_id': '#/texts/2',
+                'text': '"Borrower" means Acme Corp.',
+                'pages': [11],
+                'heading_path': [{'item_id': '#/texts/0', 'depth': 1, 'text': 'ARTICLE I DEFINITIONS'}],
+                'container_path': ['#/body'],
+            }],
+            'context': [shared_leadin],
+        },
+    ]
+    # Packs both groups into one compact batch despite raw table_data bloat
+    batches = compact_and_batch_definition_groups(groups, max_characters=1200)
+    assert len(batches) == 1
+    b0 = batches[0]
+    serialized = json.dumps(b0)
+    for banned in ('table_data', 'bbox', 'container_path', 'group_id', 'source_chunk_ids', 'evidence_pages'):
+        assert banned not in serialized
+    # Shared lead-in appears once in items map; table text rendered cleanly
+    assert list(b0['items'].keys()) == ['#/tables/0', '#/texts/1', '#/texts/2']
+    assert b0['items']['#/tables/0']['text'] == 'Level | Margin\nI | 2.00%'
+    assert b0['items']['#/tables/0']['headings'] == ['ARTICLE I DEFINITIONS']
+    assert b0['passages'] == [
+        {'evidence_item_ids': ['#/tables/0'], 'context_item_ids': ['#/texts/1']},
+        {'evidence_item_ids': ['#/texts/2'], 'context_item_ids': ['#/texts/1']},
+    ]
+    # Oversized single group is never truncated
+    oversized = compact_and_batch_definition_groups(groups[:1], max_characters=10)
+    assert len(oversized) == 1 and '#/tables/0' in oversized[0]['items']
+
+
+def test_s3_end_to_end_sends_compact_wire_and_preserves_full_b5_items(tmp_path):
+    topic_map, chunks = _make_artifacts_with_definitions(tmp_path)
+    seen = []
+
+    class CaptureE1:
+        def complete(self, system, evidence, **kwargs):
+            seen.append((system, evidence, kwargs))
+            return LlmResponse(
+                json.dumps({'definitions': [
+                    {'term': 'Applicable Margin', 'aliases': [],
+                     'evidence_item_ids': ['#/texts/0'], 'context_item_ids': [],
+                     'cross_references': []},
+                ]}),
+                kwargs['model'], kwargs['api_style'], {}, 0.01, {'kind': 'unknown'},
+            )
+
+    artifact = build_definitions_index(
+        topic_map, chunks, client=CaptureE1(), trace_root=tmp_path / 'runs',
+    )
+    assert len(seen) == 1
+    _, wire_ev, wire_kw = seen[0]
+    assert set(wire_ev) == {'passages', 'items'}
+    assert 'allowed_item_ids' not in wire_ev
+    assert 'definition_passages' not in wire_ev
+    assert 'output_schema' not in wire_ev
+    assert wire_kw['json_schema'] is not None
+    saved = json.loads(artifact.definitions_json_path.read_text())
+    assert saved['profile']['wire_format'] == 's3.1-compact-v1'
+    assert saved['definitions'][0]['evidence'][0]['container_path'] == []

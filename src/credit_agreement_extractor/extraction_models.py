@@ -4,6 +4,7 @@ Schema validation proves shape, not legal truth. Citation checks prove that a
 source item was supplied, not that it logically establishes the model's claim.
 Keep these boundaries explicit when evaluating extraction quality.
 """
+from datetime import datetime
 from decimal import Decimal
 import re
 from typing import Annotated, Literal
@@ -362,7 +363,7 @@ class CovenantsOutput(StrictRecord):
 # --- Specialist 4: Guarantees, Security & Defaults ---
 
 class SecurityGuaranteeRecord(CitedRecord):
-    kind: Literal['guarantee', 'collateral', 'lien_priority', 'release_condition', 'other']
+    kind: Literal['guarantee', 'collateral', 'lien_priority', 'release_condition', 'unsecured', 'other']
     provider_party_ids: list[Text] = Field(default_factory=list)
     provider_names: list[Text] = Field(default_factory=list)
     collateral_scope: Text | None = None
@@ -403,6 +404,28 @@ def _check_citations(record: CitedRecord, allowed_ids: set[str], *,
         )
 
 
+_ISO_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+
+
+def _validate_iso_date(value: str | None, *, label: str) -> None:
+    if value is None:
+        return
+    if not _ISO_DATE_RE.fullmatch(value):
+        raise ValueError(
+            f'stated_maturity_date must be an ISO calendar date YYYY-MM-DD or null; '
+            f'put relative dates, formulas, or prose maturity rules in maturity_formula instead '
+            f'(record={label}, got={value!r}).'
+        )
+    try:
+        datetime.strptime(value, '%Y-%m-%d')
+    except ValueError as exc:
+        raise ValueError(
+            f'stated_maturity_date must be a valid ISO calendar date YYYY-MM-DD or null; '
+            f'put relative dates, formulas, or prose maturity rules in maturity_formula instead '
+            f'(record={label}, got={value!r}).'
+        ) from exc
+
+
 def validate_maturity_repayment(payload: dict, allowed_ids: set[str], *,
                                 known_facility_ids: set[str] | None = None) -> dict:
     """Validate maturity, repayment, and call protection output and facility references."""
@@ -411,6 +434,7 @@ def validate_maturity_repayment(payload: dict, allowed_ids: set[str], *,
     for idx, rec in enumerate(result.maturity_terms):
         _check_citations(rec, allowed_ids, required=rec.status != 'missing',
                          label=f'maturity_terms[{idx}]')
+        _validate_iso_date(rec.stated_maturity_date, label=f'maturity_terms[{idx}]')
         if known is not None and rec.facility_id is not None and rec.facility_id not in known:
             raise ValueError(
                 f'Maturity record references unknown facility '

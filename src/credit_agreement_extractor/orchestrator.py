@@ -26,17 +26,15 @@ from .tracing import atomic_json, current_trace, traced
 
 EXTRACTION_TOPICS = tuple(topic for topic in VOCABULARY if topic in (
     'parties_and_roles', 'facility_and_commitment_terms', 'interest_and_fees',
-    'interest_and_fees.pik_toggle', 'contract_definitions'))
+    'contract_definitions'))
 SUBSTANTIVE_EXTRACTION_TOPICS = tuple(topic for topic in VOCABULARY if topic in (
-    'parties_and_roles', 'facility_and_commitment_terms', 'interest_and_fees',
-    'interest_and_fees.pik_toggle'))
+    'parties_and_roles', 'facility_and_commitment_terms', 'interest_and_fees'))
 
 SPECIALIST_NAMES = ('core_terms', 'maturity_repayment', 'covenants', 'security_defaults')
 SPECIALIST_TOPICS = {
     'core_terms': SUBSTANTIVE_EXTRACTION_TOPICS,
     'maturity_repayment': tuple(topic for topic in VOCABULARY if topic in (
-        'maturity_termination_extension', 'repayment_and_prepayment',
-        'repayment_and_prepayment.call_protection')),
+        'maturity_termination_extension', 'repayment_and_prepayment')),
     'covenants': tuple(topic for topic in VOCABULARY if topic in ('covenants',)),
     'security_defaults': tuple(topic for topic in VOCABULARY if topic in (
         'guarantees_and_security', 'default_and_remedies')),
@@ -49,7 +47,7 @@ SPECIALIST_CLASSES = {
 }
 
 
-@traced('D4')
+@traced('S4.4')
 def _persist(result, primary_packet, *, output_root, model, reasoning_effort, api_style,
              definitions_path=None, definitions_used=None, specialist_meta=None,
              all_requested_topics=None):
@@ -81,11 +79,11 @@ def _persist(result, primary_packet, *, output_root, model, reasoning_effort, ap
     atomic_json(manifest_path, manifest)
     current_trace().event('extraction_artifact', {'result_path': str(result_path),
                                                   'manifest_path': str(manifest_path)})
-    current_trace().snapshot('D4-manifest', manifest)
+    current_trace().snapshot('S4.4-manifest', manifest)
     return result
 
 
-@traced('D1')
+@traced('S4.1')
 def extract_credit_terms(topic_map: TopicMapArtifact, chunks: ChunkArtifact, *,
                          conversion: ConversionArtifact | None = None,
                          definitions: DefinitionsIndexArtifact | None = None,
