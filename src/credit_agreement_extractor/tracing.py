@@ -162,7 +162,7 @@ def summarize_run(run_id: str, *, trace_root='tmp/runs', debug=False):
     calls = [e for e in events if e.get('event') == 'llm_attempt']
     failed_spans = {(e.get('execution_id', 'legacy'), e['span_id'])
                     for e in events if e.get('event')=='stage_finished'
-                    and e.get('stage')=='C' and e.get('status')=='failed' and e.get('span_id')}
+                    and e.get('stage') in ('LLM', 'C') and e.get('status')=='failed' and e.get('span_id')}
     def attempt_key(e):
         return (e.get('execution_id', 'legacy'), e.get('source_sha256'),
                 e.get('batch_id'), e.get('attempt'), e.get('attempt_id'))

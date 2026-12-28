@@ -1,18 +1,21 @@
-"""Shared OpenCode transport: normalize endpoint differences, not legal meaning."""
+"""Shared LLM transport: normalize gateway/endpoint differences, not legal meaning."""
 from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 import json
 import math
+import re
 import time
 import urllib.request
 import urllib.error
-from .config import OpenCodeSettings
+from .config import LlmProvider, LlmSettings, OpenCodeSettings, OpenRouterSettings
 from .tracing import current_trace, traced
 
 OPENCODE_ZEN_BASE_URL = 'https://opencode.ai/zen/v1'
 OPENCODE_OPENAI_BASE_URL = 'https://opencode.ai/inference/openai/v1'
 OPENCODE_ANTHROPIC_BASE_URL = 'https://opencode.ai/inference/anthropic/v1'
+OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1'
+OPENROUTER_FP8_QUANTIZATIONS = ('fp8', 'fp16', 'bf16', 'fp32')
 
 # Explicit routes keep unrecognized models from silently using a wrong API.
 MODEL_ROUTES = {'gpt-5.6-luna':'responses', 'gpt-5.6-sol':'responses',
@@ -22,6 +25,23 @@ MODEL_ROUTES = {'gpt-5.6-luna':'responses', 'gpt-5.6-sol':'responses',
                 'deepseek-v4.1-flash-fast':'chat_completions',
                 'deepseek-v4.1-flash-free':'chat_completions',
                 'deepseek-v4-pro':'chat_completions', 'deepseek-v4-flash':'chat_completions'}
+
+# Verified canonical-to-OpenRouter wire slug map so downstream stages and
+# checkpoints keep canonical model IDs while OpenRouter routes to exact slugs.
+OPENROUTER_MODEL_MAP = {
+    'deepseek-v4.1-flash': 'deepseek/deepseek-v4.1-flash-1214',
+    'deepseek-v4.1-flash-fast': 'deepseek/deepseek-v4.1-flash-1214',
+    'deepseek-v4.1-flash-free': 'deepseek/deepseek-v4.1-flash-1214',
+    'deepseek-v4-pro': 'deepseek/deepseek-v4-pro-0813',
+    'deepseek-v4-flash': 'deepseek/deepseek-v4-flash-0731',
+    'gpt-5.6-luna': 'openai/gpt-5.6-luna',
+    'gpt-5.6-sol': 'openai/gpt-5.6-sol',
+    'gpt-5.6-terra': 'openai/gpt-5.6-terra',
+    'gpt-6-luna': 'openai/gpt-6-luna',
+    'qwen3.8-max': 'qwen/qwen3.8-max-0902',
+    'qwen3.8-flash': 'qwen/qwen3.8-flash',
+}
+OPENROUTER_SLUG_RE = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.:-]+$')
 
 # Dated gateway list-price snapshot, not a claim about a user's final bill.
 # Overrides can replace this mapping; an empty mapping disables estimates.
@@ -127,8 +147,8 @@ def visible_response(value):
     if isinstance(value, dict):
         if value.get('type') in ('thinking', 'redacted_thinking', 'reasoning'):
             return {'type': value['type'], 'omitted': True}
-        hidden = {'reasoning_content', 'reasoning_details', 'thinking', 'signature',
-                  'encrypted_content', 'redacted_data'}
+        hidden = {'reasoning', 'reasoning_content', 'reasoning_details', 'thinking',
+                  'signature', 'encrypted_content', 'redacted_data'}
         return {k: visible_response(v) for k, v in value.items() if k not in hidden}
     if isinstance(value, list):
         return [visible_response(v) for v in value]
@@ -176,7 +196,7 @@ class OpenCodeClient:
         self.opener = opener or urllib.request.urlopen
         self.pricing = DEFAULT_PRICING if pricing is None else pricing
 
-    @traced('C')
+    @traced('LLM')
     def complete(self, system, evidence, *, model=None, reasoning_effort='medium',
                  api_style=None, json_schema=None, schema_name='structured_output',
                  debug=False, run_id=None, trace_root='tmp/runs'):
@@ -215,13 +235,18 @@ class OpenCodeClient:
             # Source: anomalyco/opencode, provider/transform.ts Messages variants.
             if reasoning_effort not in ('none', 'high'):
                 raise ValueError('Messages supports none or high (16000-token thinking budget).')
-            payload = {'model':model, 'system':system,
+            messages_system = (
+                f'{system}\n\nRequired JSON schema:\n'
+                f'{json.dumps(_normalize_strict_schema(json_schema), ensure_ascii=False)}'
+                if json_schema is not None else system
+            )
+            payload = {'model':model, 'system':messages_system,
                        'messages':[{'role':'user','content':content}],
                        'max_tokens':32768 if reasoning_effort == 'high' else 8192,
                        'thinking':{'type':'enabled','budget_tokens':16000}
                        if reasoning_effort == 'high' else {'type':'disabled'}}
         trace = current_trace()
-        trace.snapshot('C-request', {'api_style':style,'payload':payload})
+        trace.snapshot('LLM-request', {'api_style':style,'payload':payload})
         headers = {'Content-Type':'application/json','User-Agent':'CreditAgreementParser/0.1'}
         if style == 'messages':
             headers.update({'x-api-key':key.get_secret_value(),'anthropic-version':'2023-06-01'})
@@ -255,7 +280,7 @@ class OpenCodeClient:
                         'error_type':'InvalidResponseEnvelope','latency_seconds':time.monotonic()-started,
                         'cost':{'kind':'unknown','amount':None}})
             raise LlmError('OpenCode returned invalid response envelope',retryable=True)
-        trace.snapshot('C-response', visible_response(raw))
+        trace.snapshot('LLM-response', visible_response(raw))
         usage = raw.get('usage') or {}
         if style == 'chat_completions':
             usage = {**usage,'input_tokens':usage.get('prompt_tokens',usage.get('input_tokens')),
@@ -306,3 +331,235 @@ class OpenCodeClient:
         if not isinstance(text, str) or not text:
             raise LlmError('OpenCode returned no text',retryable=True)
         return LlmResponse(text,raw.get('model') or 'unknown',style,usage,latency,cost,raw.get('id'))
+
+
+def resolve_openrouter_model(model: str) -> str:
+    """Resolve a canonical model ID or validated OpenRouter vendor/model slug."""
+    if not isinstance(model, str) or not model or len(model) > 120 or '..' in model:
+        raise ValueError('Unknown OpenRouter model: supply a mapped canonical model or vendor/model slug.')
+    if model in OPENROUTER_MODEL_MAP:
+        return OPENROUTER_MODEL_MAP[model]
+    if '/' in model and OPENROUTER_SLUG_RE.fullmatch(model):
+        return model
+    raise ValueError('Unknown OpenRouter model: supply a mapped canonical model or vendor/model slug.')
+
+
+def _openrouter_model_matches(returned: str | None, requested_wire: str, canonical: str) -> bool:
+    """Reject silent substitution while allowing OpenRouter routing suffixes."""
+    base_wire = requested_wire.split(':', 1)[0]
+    return (isinstance(returned, str) and bool(returned.strip())
+            and returned in (requested_wire, base_wire, canonical))
+
+
+def _split_csv(value: str | None) -> list[str]:
+    if value is None:
+        return []
+    return [part.strip() for part in value.split(',') if part.strip()]
+
+
+class OpenRouterClient:
+    """Shared OpenRouter transport implementing the same complete() contract."""
+
+    def __init__(self, settings=None, *, opener=None, pricing=None, timeout_seconds=300,
+                 max_output_tokens=32768):
+        if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
+            or not math.isfinite(timeout_seconds) or timeout_seconds <= 0):
+            raise ValueError('timeout_seconds must be a positive finite number.')
+        self.timeout_seconds = timeout_seconds
+        if type(max_output_tokens) is not int or max_output_tokens <= 0:
+            raise ValueError('max_output_tokens must be a positive integer.')
+        self.max_output_tokens = max_output_tokens
+        self.settings = settings or OpenRouterSettings()
+        self.opener = opener or urllib.request.urlopen
+        # Never inherit OpenCode list rates; prefer OpenRouter usage.cost or explicit overrides.
+        self.pricing = {} if pricing is None else pricing
+
+    @staticmethod
+    def resolve_api_style_for_model(model: str) -> str | None:
+        try:
+            resolve_openrouter_model(model)
+        except ValueError:
+            return None
+        return 'chat_completions'
+
+    def resolve_api_style(self, model: str) -> str | None:
+        return self.resolve_api_style_for_model(model)
+
+    def _build_provider_preferences(self, wire_model: str) -> dict:
+        prefs: dict = {'require_parameters': True}
+        if self.settings.sort:
+            prefs['sort'] = self.settings.sort
+        if self.settings.quantizations is not None:
+            quants = _split_csv(self.settings.quantizations)
+            if quants:
+                prefs['quantizations'] = quants
+        elif wire_model.startswith('deepseek/'):
+            # Match OpenCode's native FP8 precision for open-weight DeepSeek models.
+            # Closed-weight models (openai/*, qwen/*, anthropic/*) use quantization='unknown'
+            # on OpenRouter and would HTTP 404 if filtered by quantizations.
+            prefs['quantizations'] = list(OPENROUTER_FP8_QUANTIZATIONS)
+        if self.settings.data_collection:
+            prefs['data_collection'] = self.settings.data_collection
+        if self.settings.zdr:
+            prefs['zdr'] = True
+        order = _split_csv(self.settings.provider_order)
+        if order:
+            prefs['order'] = order
+        ignore = _split_csv(self.settings.provider_ignore)
+        if ignore:
+            prefs['ignore'] = ignore
+        return prefs
+
+    @traced('LLM')
+    def complete(self, system, evidence, *, model=None, reasoning_effort='medium',
+                 api_style=None, json_schema=None, schema_name='structured_output',
+                 debug=False, run_id=None, trace_root='tmp/runs'):
+        model = model or self.settings.model or 'gpt-5.6-luna'
+        wire_model = resolve_openrouter_model(model)
+        style = api_style or 'chat_completions'
+        if style != 'chat_completions':
+            raise ValueError('OpenRouterClient supports chat_completions api_style.')
+        if reasoning_effort not in ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'):
+            raise ValueError('Unsupported reasoning effort.')
+        key = self.settings.api_key
+        if key is None or not key.get_secret_value().strip():
+            raise ValueError('OPENROUTER_API_KEY is required.')
+        content = json.dumps(evidence, ensure_ascii=False)
+        response_format = ({'type': 'json_schema', 'json_schema': {
+                            'name': schema_name, 'strict': True,
+                            'schema': _normalize_strict_schema(json_schema)}}
+                           if json_schema is not None else {'type': 'json_object'})
+        reasoning = ({'enabled': False} if reasoning_effort == 'none'
+                     else {'effort': reasoning_effort, 'exclude': True})
+        payload = {
+            'model': wire_model,
+            'messages': [{'role': 'system', 'content': system},
+                         {'role': 'user', 'content': content}],
+            'max_tokens': self.max_output_tokens,
+            'response_format': response_format,
+            'reasoning': reasoning,
+            'usage': {'include': True},
+            'provider': self._build_provider_preferences(wire_model),
+        }
+        trace = current_trace()
+        trace.snapshot('LLM-request', {'api_style': style, 'gateway': 'openrouter',
+                                       'canonical_model': model, 'payload': payload})
+        headers = {
+            'Content-Type': 'application/json',
+            'User-Agent': 'CreditAgreementParser/0.1',
+            'Authorization': 'Bearer ' + key.get_secret_value(),
+        }
+        if self.settings.app_url and self.settings.app_url.strip():
+            headers['HTTP-Referer'] = self.settings.app_url.strip()
+        if self.settings.app_name and self.settings.app_name.strip():
+            headers['X-Title'] = self.settings.app_name.strip()
+        url = str(self.settings.base_url).rstrip('/') + '/chat/completions'
+        request = urllib.request.Request(url, data=json.dumps(payload).encode(),
+                                         headers=headers, method='POST')
+        started = time.monotonic()
+        try:
+            with self.opener(request, timeout=self.timeout_seconds) as response:
+                raw = json.load(response)
+        except urllib.error.HTTPError as error:
+            trace.event('llm_attempt', {'model': model, 'provider_model': wire_model,
+                        'gateway': 'openrouter', 'api_style': style, 'status': 'failed',
+                        'http_status': error.code, 'latency_seconds': time.monotonic() - started,
+                        'cost': {'kind': 'unknown', 'amount': None}})
+            raise LlmError(f'OpenRouter HTTP {error.code}',
+                           retryable=error.code == 429 or error.code >= 500,
+                           status=error.code) from None
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            trace.event('llm_attempt', {'model': model, 'provider_model': wire_model,
+                        'gateway': 'openrouter', 'api_style': style, 'status': 'failed',
+                        'error_type': type(error).__name__,
+                        'latency_seconds': time.monotonic() - started,
+                        'cost': {'kind': 'unknown', 'amount': None}})
+            raise LlmError('OpenRouter connection failure', retryable=True) from None
+        except (ValueError, TypeError):
+            trace.event('llm_attempt', {'model': model, 'provider_model': wire_model,
+                        'gateway': 'openrouter', 'api_style': style, 'status': 'failed',
+                        'error_type': 'InvalidResponseJSON',
+                        'latency_seconds': time.monotonic() - started,
+                        'cost': {'kind': 'unknown', 'amount': None}})
+            raise LlmError('OpenRouter returned invalid response JSON', retryable=True) from None
+        if not isinstance(raw, dict) or not isinstance(raw.get('usage', {}), dict):
+            trace.event('llm_attempt', {'model': model, 'provider_model': wire_model,
+                        'gateway': 'openrouter', 'api_style': style, 'status': 'failed',
+                        'error_type': 'InvalidResponseEnvelope',
+                        'latency_seconds': time.monotonic() - started,
+                        'cost': {'kind': 'unknown', 'amount': None}})
+            raise LlmError('OpenRouter returned invalid response envelope', retryable=True)
+        trace.snapshot('LLM-response', visible_response(raw))
+        raw_usage = raw.get('usage') or {}
+        usage = {
+            **raw_usage,
+            'input_tokens': raw_usage.get('prompt_tokens', raw_usage.get('input_tokens')),
+            'output_tokens': raw_usage.get('completion_tokens', raw_usage.get('output_tokens')),
+            'input_tokens_details': raw_usage.get('prompt_tokens_details') or {},
+            'output_tokens_details': raw_usage.get('completion_tokens_details') or {},
+        }
+        cost = estimate_cost(usage, self.pricing.get(model) or self.pricing.get(wire_model))
+        or_cost = raw_usage.get('cost')
+        if (isinstance(or_cost, (int, float)) and not isinstance(or_cost, bool)
+            and math.isfinite(or_cost) and or_cost >= 0):
+            cost = {'kind': 'reported', 'amount': float(or_cost), 'currency': 'USD'}
+        else:
+            reported = raw.get('cost')
+            if (isinstance(reported, dict) and isinstance(reported.get('amount'), (int, float))
+                and not isinstance(reported['amount'], bool) and math.isfinite(reported['amount'])
+                and reported['amount'] >= 0 and isinstance(reported.get('currency'), str)
+                and reported['currency']):
+                cost = {'kind': 'reported', 'amount': reported['amount'],
+                        'currency': reported['currency']}
+        latency = time.monotonic() - started
+        trace.event('llm_attempt', {
+            'model': model,
+            'provider_model': raw.get('model'),
+            'upstream_provider': raw.get('provider'),
+            'gateway': 'openrouter',
+            'api_style': style,
+            'status': 'received',
+            'usage': usage,
+            'cost': cost,
+            'latency_seconds': latency,
+        })
+        if raw.get('model') is not None and not _openrouter_model_matches(raw.get('model'), wire_model, model):
+            raise LlmError('OpenRouter returned unexpected model', retryable=False)
+        try:
+            choices = raw.get('choices') or []
+            if not choices or choices[0].get('finish_reason') != 'stop':
+                raise LlmError('OpenRouter chat response incomplete', retryable=True)
+            text = choices[0].get('message', {}).get('content', '')
+        except (AttributeError, TypeError, KeyError, IndexError):
+            trace.event('llm_response_invalid', {'model': model, 'api_style': style})
+            raise LlmError('OpenRouter response content malformed', retryable=True) from None
+        if not isinstance(text, str) or not text:
+            raise LlmError('OpenRouter returned no text', retryable=True)
+        return LlmResponse(text, model, style, usage, latency, cost, raw.get('id'))
+
+
+def resolve_api_style(model: str, *, api_style: str | None = None, client=None,
+                      provider: str | None = None) -> str | None:
+    """Resolve the endpoint style for a model, respecting explicit clients and provider."""
+    if api_style is not None:
+        return api_style
+    if client is not None:
+        if hasattr(client, 'resolve_api_style'):
+            return client.resolve_api_style(model)
+        return MODEL_ROUTES.get(model)
+    active = provider or LlmSettings().provider
+    if active == LlmProvider.OPENROUTER:
+        return OpenRouterClient.resolve_api_style_for_model(model)
+    if active == LlmProvider.OPENCODE:
+        return MODEL_ROUTES.get(model)
+    raise ValueError(f'Unsupported LLM provider: {active!r}.')
+
+
+def default_llm_client(*, provider: str | None = None, **kwargs):
+    """Instantiate the configured shared LLM gateway client."""
+    selected = provider or LlmSettings().provider
+    if selected == LlmProvider.OPENCODE:
+        return OpenCodeClient(**kwargs)
+    if selected == LlmProvider.OPENROUTER:
+        return OpenRouterClient(**kwargs)
+    raise ValueError(f'Unsupported LLM provider: {selected!r}. Expected opencode or openrouter.')

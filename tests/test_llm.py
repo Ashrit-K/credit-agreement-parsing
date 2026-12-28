@@ -269,3 +269,21 @@ def test_normalize_strict_schema_strips_pattern_from_pydantic_models():
         assert not has_pattern(normalized)
         assert normalized['additionalProperties'] is False
         assert set(normalized['required']) == set(normalized['properties'])
+
+
+def test_messages_forwards_json_schema_in_system_not_user(tmp_path):
+    payloads = []
+    def opener(request, timeout):
+        payloads.append(json.loads(request.data))
+        return Response({'model': 'qwen3.8-flash', 'stop_reason': 'end_turn',
+                         'usage': {'input_tokens': 10, 'output_tokens': 5},
+                         'content': [{'type': 'text', 'text': '{"ok": true}'}]})
+    client = OpenCodeClient(OpenCodeSettings(_env_file=None, api_key=SecretStr('key')), opener=opener)
+    schema = {'type': 'object', 'properties': {'ok': {'type': 'boolean'}}}
+    evidence = {'items': {'#/texts/1': {'text': 'sample', 'pages': [1]}}}
+    client.complete('base system', evidence, model='qwen3.8-flash', reasoning_effort='none',
+                    json_schema=schema, trace_root=tmp_path)
+    sent = payloads[0]
+    assert sent['system'].startswith('base system\n\nRequired JSON schema:\n')
+    assert '"additionalProperties": false' in sent['system']
+    assert json.loads(sent['messages'][0]['content']) == evidence

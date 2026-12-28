@@ -703,7 +703,7 @@ def _artifact_paths(
     )
 
 
-@traced('B1')
+@traced('S2.1')
 def build_chunks(
     conversion_artifact: Any,
     output_root: str | Path = Path("tmp/stage_b"),

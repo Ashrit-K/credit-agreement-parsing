@@ -242,13 +242,13 @@ def _normalized_source(
     """
     if source_format != "html" or not _has_gzip_header(path):
         if current_trace() is not None:
-            current_trace().event('stage_skipped', {'stage': 'A7', 'status': 'skipped', 'reason': 'not_gzip_html'})
+            current_trace().event('stage_skipped', {'stage': 'S1.7', 'status': 'skipped', 'reason': 'not_gzip_html'})
         yield path, False
         return
 
     with TemporaryDirectory(prefix=".normalizing-", dir=temporary_root) as directory:
         normalized_path = Path(directory) / "source.html"
-        with trace_step('A7', {'source_path': path}) as record:
+        with trace_step('S1.7', {'source_path': path}) as record:
             try:
                 with gzip.open(path, "rb") as compressed, normalized_path.open(
                     "wb"
@@ -262,7 +262,7 @@ def _normalized_source(
         yield normalized_path, True
 
 
-@traced('A')
+@traced('S1')
 def convert_document(
     source_path: str | Path,
     output_root: str | Path = Path("tmp/converted"),
@@ -282,12 +282,12 @@ def convert_document(
     Set use_hierarchy=False for three artifacts and a None hierarchy path.
     Separate mode directories prevent an ablation from replacing old results.
     """
-    with trace_step('A1', {'source_path': source_path, 'use_hierarchy': use_hierarchy}) as record:
+    with trace_step('S1.1', {'source_path': source_path, 'use_hierarchy': use_hierarchy}) as record:
         if type(use_hierarchy) is not bool:
             raise ValueError("use_hierarchy must be a boolean.")
         path, source_format = _validate_source_path(source_path)
         record({'source_path': path, 'source_format': source_format, 'use_hierarchy': use_hierarchy})
-    with trace_step('A2', {'source_path': path, 'output_root': output_root}) as record:
+    with trace_step('S1.2', {'source_path': path, 'output_root': output_root}) as record:
         source_sha256 = _sha256(path)
         root = Path(output_root).expanduser()
         artifact = _artifact_paths(
@@ -300,32 +300,32 @@ def convert_document(
         )
         # These are prospective paths, not validated generated artifacts yet.
         record(asdict(artifact))
-    with trace_step('A3', {'artifact': asdict(artifact)}) as record:
+    with trace_step('S1.3', {'artifact': asdict(artifact)}) as record:
         cache_complete = _is_complete_cache(artifact)
         record({'cache_complete': cache_complete})
     if cache_complete:
-        with trace_step('A3.1', {'artifact': asdict(artifact)}) as record:
+        with trace_step('S1.3a', {'artifact': asdict(artifact)}) as record:
             cached_artifact = replace(artifact, cached=True)
             record(cached_artifact)
         if current_trace() is not None:
-            current_trace().event('cache_hit', {'stage': 'A3.1', 'source_sha256': source_sha256})
-            for stage in ('A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'A10', 'A11'):
+            current_trace().event('cache_hit', {'stage': 'S1.3a', 'source_sha256': source_sha256})
+            for stage in ('S1.4', 'S1.5', 'S1.6', 'S1.7', 'S1.8', 'S1.9', 'S1.10', 'S1.11'):
                 current_trace().event('stage_skipped', {'stage': stage, 'status': 'skipped', 'reason': 'cache_hit'})
         return cached_artifact
     if current_trace() is not None:
-        current_trace().event('stage_skipped', {'stage': 'A3.1', 'status': 'skipped', 'reason': 'cache_miss'})
+        current_trace().event('stage_skipped', {'stage': 'S1.3a', 'status': 'skipped', 'reason': 'cache_miss'})
 
     artifact.output_directory.mkdir(parents=True, exist_ok=True)
     # A stale completed manifest must never survive a regeneration attempt. If
-    # conversion or A10 fails below, the absence of this final marker makes the
+    # conversion or S1.10 fails below, the absence of this final marker makes the
     # incomplete directory unambiguously unusable as a cache entry.
     artifact.manifest_path.unlink(missing_ok=True)
-    with trace_step('A4', {'source_format': source_format}) as record:
-        setup_stage = 'A5' if source_format == 'pdf' else 'A6'
+    with trace_step('S1.4', {'source_format': source_format}) as record:
+        setup_stage = 'S1.5' if source_format == 'pdf' else 'S1.6'
         record({'source_format': source_format, 'setup_stage': setup_stage})
         if current_trace() is not None:
             current_trace().event('stage_skipped', {
-                'stage': 'A6' if source_format == 'pdf' else 'A5',
+                'stage': 'S1.6' if source_format == 'pdf' else 'S1.5',
                 'status': 'skipped', 'reason': 'unselected_format'})
     with trace_step(setup_stage, {'source_format': source_format, 'injected_converter': converter is not None}) as record:
         active_converter = converter if converter is not None else _default_converter()
@@ -335,13 +335,13 @@ def convert_document(
         source_format=source_format,
         temporary_root=root,
     ) as (converter_source, gzip_normalized):
-        with trace_step('A8', {'converter_source': converter_source, 'gzip_normalized': gzip_normalized}) as record:
+        with trace_step('S1.8', {'converter_source': converter_source, 'gzip_normalized': gzip_normalized}) as record:
             conversion_result = active_converter.convert(converter_source)
             markdown = conversion_result.document.export_to_markdown()
             canonical = conversion_result.document.export_to_dict()
             record({'canonical': canonical, 'markdown': markdown})
 
-    with trace_step('A9', {'canonical': canonical, 'markdown': markdown}) as record:
+    with trace_step('S1.9', {'canonical': canonical, 'markdown': markdown}) as record:
         artifact.markdown_path.write_text(markdown, encoding="utf-8")
         artifact.docling_json_path.write_text(
             json.dumps(canonical, indent=2, ensure_ascii=False) + "\n",
@@ -349,16 +349,16 @@ def convert_document(
         )
         record({'markdown_path': artifact.markdown_path, 'docling_json_path': artifact.docling_json_path,
                 'canonical': canonical, 'markdown': markdown})
-    # Genuine A10 bypass: no sidecar builder, heading stack or warning pass.
+    # Genuine S1.10 bypass: no sidecar builder, heading stack or warning pass.
     hierarchy = None
     if use_hierarchy:
-        with trace_step('A10', {'canonical': canonical, 'source_sha256': source_sha256}) as record:
+        with trace_step('S1.10', {'canonical': canonical, 'source_sha256': source_sha256}) as record:
             hierarchy = build_hierarchy_sidecar(canonical, source_sha256=source_sha256)
             artifact.hierarchy_json_path.write_text(
                 json.dumps(hierarchy, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             record(hierarchy)
     elif current_trace() is not None:
-        current_trace().event('stage_skipped', {'stage': 'A10', 'status': 'skipped', 'reason': 'hierarchy_disabled'})
+        current_trace().event('stage_skipped', {'stage': 'S1.10', 'status': 'skipped', 'reason': 'hierarchy_disabled'})
     sidecar_metadata = {"enabled": False, "status": "disabled"}
     if hierarchy is not None:
         sidecar_metadata = {
@@ -408,7 +408,7 @@ def convert_document(
             "hierarchy_json": artifact.hierarchy_json_path.name if use_hierarchy else None,
         },
     }
-    with trace_step('A11', {'manifest': manifest}) as record:
+    with trace_step('S1.11', {'manifest': manifest}) as record:
         artifact.manifest_path.write_text(
             json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
             encoding="utf-8",
