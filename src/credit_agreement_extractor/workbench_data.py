@@ -158,11 +158,16 @@ def _format_pages(pages: list[int]) -> str:
     return f'p. {lo}' if lo == hi else f'pp. {lo}–{hi}'
 
 
-def _batch_number(batch_id: str | None) -> int:
+def _batch_number(batch_id: str | None) -> tuple[int, tuple[int, ...]]:
     if not isinstance(batch_id, str):
-        return 10**9
-    match = re.search(r'(\d+)$', batch_id)
-    return int(match.group(1)) if match else 10**9
+        return (10**9, ())
+    match = re.search(r'(\d+)((?:-s\d+)*)$', batch_id)
+    if not match:
+        return (10**9, ())
+    primary = int(match.group(1))
+    suffix = match.group(2)
+    splits = tuple(int(part) for part in re.findall(r'-s(\d+)', suffix)) if suffix else ()
+    return (primary, splits)
 
 
 def _infer_specialist(data: dict | None, batch_id: str | None) -> str | None:
@@ -314,8 +319,43 @@ def _exchange_sort_key(exchange: dict, *, historical: bool) -> tuple:
             return (3, 1, _batch_number(batch_id), attempt, order_idx)
         if specialist:
             return (3, 2, _SPECIALIST_ORDER.get(specialist, 99), attempt, order_idx)
-        return (3, 9, 10**9, attempt, order_idx)
+        return (3, 9, (10**9, ()), attempt, order_idx)
     return (9, 0, attempt, order_idx)
+
+
+def _index_llm_attempt_events(events: list[dict] | None) -> tuple[dict[str, dict], dict[str, dict], dict[tuple[str | None, int | None], dict]]:
+    by_span: dict[str, dict] = {}
+    by_attempt_id: dict[str, dict] = {}
+    by_batch_attempt: dict[tuple[str | None, int | None], dict] = {}
+    for row in events or ():
+        if not isinstance(row, dict) or row.get('event') != 'llm_attempt':
+            continue
+        meta = {
+            'gateway': row.get('gateway'),
+            'upstream_provider': row.get('upstream_provider'),
+            'provider_model': row.get('provider_model'),
+            'cost': row.get('cost'),
+        }
+        span_id = row.get('span_id')
+        if isinstance(span_id, str) and span_id:
+            by_span[span_id] = meta
+        attempt_id = row.get('attempt_id')
+        if isinstance(attempt_id, str) and attempt_id:
+            by_attempt_id[attempt_id] = meta
+        batch_id = row.get('batch_id')
+        attempt = row.get('attempt')
+        if batch_id is not None:
+            by_batch_attempt[(batch_id, attempt)] = meta
+    return by_span, by_attempt_id, by_batch_attempt
+
+
+def _apply_provider_meta(ex: dict, meta: dict | None) -> None:
+    if not isinstance(meta, dict):
+        return
+    for key in ('gateway', 'upstream_provider', 'provider_model', 'cost'):
+        val = meta.get(key)
+        if val is not None and ex.get(key) is None:
+            ex[key] = val
 
 
 def build_workbench_snapshot_index(
@@ -323,6 +363,7 @@ def build_workbench_snapshot_index(
     snapshots: list[dict],
     *,
     historical: bool = False,
+    events: list[dict] | None = None,
 ) -> tuple[dict[str, str], list[dict]]:
     """Build human-readable snapshot labels and paired, naturally-ordered LLM exchanges.
 
@@ -335,6 +376,7 @@ def build_workbench_snapshot_index(
     stage_fallback_keys: dict[tuple[str, str | None, int | None], str] = {}
     gateway_exchanges: dict[str, dict] = {}
     valid_trace_stages = {'B3', 'D2'} if historical else {'S2.2', 'B2', 'S3.1', 'E1', 'S4.2', 'D2'}
+    by_span, by_attempt_id, by_batch_attempt = _index_llm_attempt_events(events)
 
     for idx, meta in enumerate(snapshots):
         name = meta['filename']
@@ -370,6 +412,10 @@ def build_workbench_snapshot_index(
                     'specialist': _infer_specialist(data, trace.get('batch_id')),
                     'attempt': trace.get('attempt'),
                     'model': None,
+                    'gateway': None,
+                    'upstream_provider': None,
+                    'provider_model': None,
+                    'cost': None,
                     'pages': [],
                     'chunk_ids': [],
                     'request': None,
@@ -378,15 +424,33 @@ def build_workbench_snapshot_index(
                     '_order': idx,
                 }
                 gateway_exchanges[span_id] = ex
+            _apply_provider_meta(ex, by_span.get(span_id))
             if '-request-' in name and ex['request'] is None:
                 ex['request'] = name
                 payload = data.get('payload')
+                if data.get('gateway') and not ex['gateway']:
+                    ex['gateway'] = data['gateway']
+                if data.get('canonical_model') and not ex['model']:
+                    ex['model'] = data['canonical_model']
                 if isinstance(payload, dict) and payload.get('model'):
-                    ex['model'] = payload['model']
+                    if not ex['provider_model']:
+                        ex['provider_model'] = payload['model']
+                    if not ex['model']:
+                        ex['model'] = payload['model']
             elif '-response-' in name and ex['response'] is None:
                 ex['response'] = name
-                if data.get('model') and not ex['model']:
-                    ex['model'] = data['model']
+                if data.get('model'):
+                    if not ex['provider_model']:
+                        ex['provider_model'] = data['model']
+                    if not ex['model']:
+                        ex['model'] = data['model']
+                if data.get('provider') and not ex['upstream_provider']:
+                    ex['upstream_provider'] = data['provider']
+                raw_usage = data.get('usage') if isinstance(data.get('usage'), dict) else {}
+                or_cost = raw_usage.get('cost')
+                if (ex['cost'] is None and isinstance(or_cost, (int, float))
+                        and not isinstance(or_cost, bool) and or_cost >= 0):
+                    ex['cost'] = {'kind': 'reported', 'amount': float(or_cost), 'currency': 'USD'}
             continue
 
         # 2. Stage LLM exchanges (S2.2/B2, S3.1/E1, S4.2/D2, or historical B3)
@@ -421,6 +485,10 @@ def build_workbench_snapshot_index(
                 'batch_id': batch_id,
                 'specialist': _infer_specialist(data, batch_id),
                 'attempt': attempt,
+                'gateway': None,
+                'upstream_provider': None,
+                'provider_model': None,
+                'cost': None,
                 'pages': [],
                 'chunk_ids': [],
                 'request': None,
@@ -436,6 +504,10 @@ def build_workbench_snapshot_index(
                 ex['specialist'] = _infer_specialist(data, batch_id)
             if not ex['attempt'] and attempt:
                 ex['attempt'] = attempt
+        if attempt_id:
+            _apply_provider_meta(ex, by_attempt_id.get(str(attempt_id)))
+        if batch_id is not None:
+            _apply_provider_meta(ex, by_batch_attempt.get((batch_id, attempt)))
 
         if is_req and ex['request'] is None:
             ex['request'] = name
@@ -446,6 +518,9 @@ def build_workbench_snapshot_index(
                 ex['chunk_ids'] = chunk_ids
         elif is_resp and ex['response'] is None:
             ex['response'] = name
+            resp_cost = (data.get('response') or {}).get('cost') if isinstance(data.get('response'), dict) else data.get('cost')
+            if ex['cost'] is None and isinstance(resp_cost, dict) and resp_cost.get('amount') is not None:
+                ex['cost'] = resp_cost
         elif is_err and ex['error'] is None:
             ex['error'] = name
 

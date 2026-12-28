@@ -188,3 +188,100 @@ def test_compact_s3_request_extracts_page_range_alongside_legacy(tmp_path):
     assert exchanges[0]['pages'] == [18, 19]
     assert 'pp. 18–19' in exchanges[0]['label']
     assert 'pp. 18–19' in labels['S3.1-request-1.json']
+
+
+def test_openrouter_exchange_metadata_summary_and_split_batch_order(tmp_path):
+    from credit_agreement_extractor.review import build_model_exchanges
+    from credit_agreement_extractor.tracing import summarize_run
+
+    run = tmp_path / 'or-run'
+    debug = run / 'debug'
+    debug.mkdir(parents=True)
+
+    events = [
+        {
+            'event': 'llm_attempt', 'stage': 'LLM', 'span_id': 'sp-or-1',
+            'batch_id': 'e1-batch-000007-s1', 'attempt': 1, 'attempt_id': 'att-s1',
+            'model': 'deepseek-v4.1-flash',
+            'provider_model': 'deepseek/deepseek-v4.1-flash-1214',
+            'upstream_provider': 'Morph', 'gateway': 'openrouter',
+            'status': 'received',
+            'usage': {'input_tokens': 500, 'output_tokens': 120},
+            'cost': {'kind': 'reported', 'amount': 0.00042, 'currency': 'USD'},
+            'latency_seconds': 2.1,
+        },
+        {
+            'event': 'llm_attempt', 'stage': 'LLM', 'span_id': 'sp-or-2',
+            'batch_id': 'e1-batch-000007-s2', 'attempt': 1, 'attempt_id': 'att-s2',
+            'model': 'deepseek-v4.1-flash',
+            'provider_model': 'deepseek/deepseek-v4.1-flash-1214',
+            'upstream_provider': 'DeepInfra', 'gateway': 'openrouter',
+            'status': 'received',
+            'usage': {'input_tokens': 600, 'output_tokens': 130},
+            'cost': {'kind': 'reported', 'amount': 0.00058, 'currency': 'USD'},
+            'latency_seconds': 2.5,
+        },
+    ]
+    (run / 'events.jsonl').write_text('\n'.join(json.dumps(e) for e in events) + '\n')
+
+    # Write s2 BEFORE s1 to confirm natural split ordering
+    _write(debug / 'S3.1-request-s2.json', {
+        'batch_id': 'e1-batch-000007-s2', 'attempt': 1, 'attempt_id': 'att-s2',
+        'evidence': {'passages': [], 'items': {'#/texts/2': {'text': 'B', 'pages': [20]}}},
+    }, mtime=100)
+    _write(debug / 'S3.1-response-s2.json', {
+        'batch_id': 'e1-batch-000007-s2', 'attempt': 1, 'attempt_id': 'att-s2',
+        'response': {'text': '{"definitions":[]}', 'cost': {'kind': 'reported', 'amount': 0.00058, 'currency': 'USD'}},
+    }, mtime=101)
+    _write(debug / 'S3.1-request-s1.json', {
+        'batch_id': 'e1-batch-000007-s1', 'attempt': 1, 'attempt_id': 'att-s1',
+        'evidence': {'passages': [], 'items': {'#/texts/1': {'text': 'A', 'pages': [19]}}},
+    }, mtime=102)
+    _write(debug / 'S3.1-response-s1.json', {
+        'batch_id': 'e1-batch-000007-s1', 'attempt': 1, 'attempt_id': 'att-s1',
+        'response': {'text': '{"definitions":[]}', 'cost': {'kind': 'reported', 'amount': 0.00042, 'currency': 'USD'}},
+    }, mtime=103)
+    _write(debug / 'LLM-request-1.json', {
+        'gateway': 'openrouter', 'canonical_model': 'deepseek-v4.1-flash',
+        'payload': {'model': 'deepseek/deepseek-v4.1-flash-1214'},
+        '_trace': {'span_id': 'sp-or-1', 'batch_id': 'e1-batch-000007-s1', 'attempt': 1},
+    }, mtime=104)
+    _write(debug / 'LLM-response-1.json', {
+        'model': 'deepseek/deepseek-v4.1-flash-1214', 'provider': 'Morph',
+        'usage': {'cost': 0.00042},
+        '_trace': {'span_id': 'sp-or-1', 'batch_id': 'e1-batch-000007-s1', 'attempt': 1},
+    }, mtime=105)
+
+    snaps = snapshot_metadata(run)
+    _, exchanges = build_workbench_snapshot_index(run, snaps, historical=False, events=events)
+    s31 = [ex for ex in exchanges if ex['canonical_stage'] == 'S3.1']
+    assert [ex['batch_id'] for ex in s31] == ['e1-batch-000007-s1', 'e1-batch-000007-s2']
+    assert s31[0]['gateway'] == 'openrouter'
+    assert s31[0]['upstream_provider'] == 'Morph'
+    assert s31[0]['provider_model'] == 'deepseek/deepseek-v4.1-flash-1214'
+    assert s31[0]['cost']['kind'] == 'reported'
+
+    llm = [ex for ex in exchanges if ex['canonical_stage'] == 'LLM']
+    assert llm[0]['gateway'] == 'openrouter'
+    assert llm[0]['upstream_provider'] == 'Morph'
+    assert llm[0]['provider_model'] == 'deepseek/deepseek-v4.1-flash-1214'
+    assert llm[0]['cost'] == {'kind': 'reported', 'amount': 0.00042, 'currency': 'USD'}
+
+    summary = summarize_run('or-run', trace_root=tmp_path)
+    assert summary['reported_cost_requests'] == 2
+    assert summary['estimated_cost_requests'] == 0
+    assert summary['reported_cost_by_currency']['USD'] == 0.001
+    assert summary['gateways'] == ['openrouter']
+    assert summary['upstream_providers'] == ['DeepInfra', 'Morph']
+
+    review_ex = build_model_exchanges({
+        'pipeline_layout': 'stage-b-v2',
+        'events': events,
+        'snapshots': [
+            {'filename': 'S3.1-request-s1.json', 'data': json.loads((debug / 'S3.1-request-s1.json').read_text())},
+            {'filename': 'S3.1-response-s1.json', 'data': json.loads((debug / 'S3.1-response-s1.json').read_text())},
+        ],
+    })
+    assert review_ex[0]['gateway'] == 'openrouter'
+    assert review_ex[0]['upstream_provider'] == 'Morph'
+    assert review_ex[0]['cost']['kind'] == 'reported'

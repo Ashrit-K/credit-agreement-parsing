@@ -18,6 +18,7 @@ def run_pipeline(path: str | Path, *, client=None, provider: str | None = None,
                  classification_reasoning_effort='medium', use_hierarchy=True, reuse_cache=True,
                  use_definitions=True, specialists=None,
                  classification_max_concurrency=5,
+                 resume_execution_dir: str | Path | None = None,
                  debug=False, run_id=None, trace_root='tmp/runs', generated_root=None) -> dict:
     """Convert, classify, map and extract through existing public boundaries.
 
@@ -30,6 +31,8 @@ def run_pipeline(path: str | Path, *, client=None, provider: str | None = None,
     """
     if not isinstance(reuse_cache, bool):
         raise ValueError('reuse_cache must be a boolean.')
+    if not reuse_cache and resume_execution_dir is not None:
+        raise ValueError('resume_execution_dir cannot be combined with reuse_cache=False.')
     if client is None and provider is not None:
         client = default_llm_client(provider=provider)
     options = dict(debug=debug, run_id=current_trace().run_id, trace_root=trace_root)
@@ -63,4 +66,5 @@ def run_pipeline(path: str | Path, *, client=None, provider: str | None = None,
         use_definitions=use_definitions, specialists=specialists,
         definitions_model=classification_model or 'deepseek-v4.1-flash',
         definitions_reasoning_effort=classification_reasoning_effort,
+        resume_execution_dir=resume_execution_dir,
         **({'output_root': root/'stage_d'} if root else {}), **options)

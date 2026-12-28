@@ -142,6 +142,21 @@ def build_model_exchanges(data: dict) -> list[dict]:
     snapshots = data.get('snapshots', [])
     valid_stages = (('S2.2', 'B2', 'S3.1', 'E1', 'S4.2', 'D2')
                     if review_layout(data) == 'stage-b-v2' else ('B3', 'D2'))
+    attempt_meta: dict[str, dict] = {}
+    batch_meta: dict[tuple[str | None, int | None], dict] = {}
+    for ev in data.get('events', ()):
+        if not isinstance(ev, dict) or ev.get('event') != 'llm_attempt':
+            continue
+        meta = {
+            k: ev[k] for k in ('gateway', 'upstream_provider', 'provider_model', 'cost')
+            if ev.get(k) is not None
+        }
+        if not meta:
+            continue
+        if isinstance(ev.get('attempt_id'), str) and ev['attempt_id']:
+            attempt_meta[ev['attempt_id']] = meta
+        if ev.get('batch_id') is not None:
+            batch_meta[(ev.get('batch_id'), ev.get('attempt'))] = meta
     exchanges = []
     for index, request in enumerate(snapshots):
         stage = request['filename'].split('-request-', 1)[0]
@@ -176,8 +191,13 @@ def build_model_exchanges(data: dict) -> list[dict]:
                 (stage == 'S4.2' and name.startswith('S4.3-validation-')) or
                 (stage == 'D2' and name.startswith('D3-validation-'))) and error is None:
                 error = name
-        exchanges.append({'request': request['filename'],
-                          'response': response, 'error': error})
+        entry = {'request': request['filename'], 'response': response, 'error': error}
+        matched_meta = (attempt_meta.get(attempt_id) if attempt_id else None) or batch_meta.get(
+            (identity.get('batch_id'), identity.get('attempt'))
+        )
+        if matched_meta:
+            entry.update(matched_meta)
+        exchanges.append(entry)
     return exchanges
 
 

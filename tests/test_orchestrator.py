@@ -370,3 +370,165 @@ def test_multi_specialist_full_extraction_merges_and_cross_references(tmp_path):
         extract_credit_terms(topic_map, chunks, client=MultiClient(),
                              specialists=('nonexistent',),
                              output_root=tmp_path / 'out3', trace_root=tmp_path / 'runs')
+
+
+def test_stage_4_specialist_persistence_and_explicit_opt_in_resumption(tmp_path):
+    from credit_agreement_extractor.orchestrator import extract_credit_terms
+    from credit_agreement_extractor.retrieval import document_hash
+    from credit_agreement_extractor.runner import run_pipeline
+    from credit_agreement_extractor.topic_passages import (
+        build_passage_packets, validate_passage_classifications,
+    )
+    from credit_agreement_extractor.topic_taxonomy import TAXONOMY_VERSION, VOCABULARY
+
+    items = [
+        dict(item_id='#/texts/0', text='Borrower Ltd borrows USD 10M from Lender Ltd.',
+             original_text='Borrower Ltd borrows USD 10M from Lender Ltd.',
+             pages=[1], heading_path=[], container_path=[]),
+        dict(item_id='#/texts/1', text='Maturity is June 30, 2029.',
+             original_text='Maturity is June 30, 2029.',
+             pages=[2], heading_path=[], container_path=[]),
+        dict(item_id='#/texts/2', text='Maximum Leverage Ratio 4.50x.',
+             original_text='Maximum Leverage Ratio 4.50x.',
+             pages=[3], heading_path=[], container_path=[]),
+        dict(item_id='#/texts/3', text='Senior unsecured obligations.',
+             original_text='Senior unsecured obligations.',
+             pages=[4], heading_path=[], container_path=[]),
+    ]
+    doc = dict(
+        schema_version=1, status='completed', source_sha256='e' * 64,
+        source_reading_order=[i['item_id'] for i in items],
+        chunks=[dict(chunk_id=f'chunk-{n}', item_ids=[item['item_id']], items=[item],
+                     content=item['text']) for n, item in enumerate(items)],
+    )
+    packets = build_passage_packets(doc, boundary_context_groups=0)
+    rows = validate_passage_classifications({'classifications': [
+        {'chunk_id': 'chunk-0', 'topics': [
+            {'topic': 'parties_and_roles', 'groups': [{'evidence_item_ids': ['#/texts/0'], 'context_item_ids': []}]},
+            {'topic': 'facility_and_commitment_terms', 'groups': [{'evidence_item_ids': ['#/texts/0'], 'context_item_ids': []}]},
+        ]},
+        {'chunk_id': 'chunk-1', 'topics': [
+            {'topic': 'maturity_termination_extension', 'groups': [{'evidence_item_ids': ['#/texts/1'], 'context_item_ids': []}]},
+        ]},
+        {'chunk_id': 'chunk-2', 'topics': [
+            {'topic': 'covenants', 'groups': [{'evidence_item_ids': ['#/texts/2'], 'context_item_ids': []}]},
+        ]},
+        {'chunk_id': 'chunk-3', 'topics': [
+            {'topic': 'guarantees_and_security', 'groups': [{'evidence_item_ids': ['#/texts/3'], 'context_item_ids': []}]},
+        ]},
+    ]}, doc, packets)
+    topics = {t: [] for t in VOCABULARY}
+    for row in rows:
+        for t in row['topics']:
+            topics[t['topic']].extend(t['groups'])
+    mapped = dict(schema_version=2, status='completed', pipeline_layout='stage-b-v2',
+                  source_sha256=doc['source_sha256'], taxonomy_version=TAXONOMY_VERSION,
+                  chunks_document_sha256=document_hash(doc), topics=topics)
+    cp, mp = tmp_path / 'chunks.json', tmp_path / 'map.json'
+    cp.write_text(json.dumps(doc))
+    mp.write_text(json.dumps(mapped))
+    chunks = ChunkArtifact(doc['source_sha256'], tmp_path, cp, 4, 'test', False)
+    topic_map = TopicMapArtifact(doc['source_sha256'], mp)
+
+    calls = []
+
+    class PartialFailClient:
+        def __init__(self, fail_covenants: bool):
+            self.fail_covenants = fail_covenants
+
+        def complete(self, system, request, **kwargs):
+            sname = kwargs.get('schema_name')
+            calls.append((sname, kwargs['model']))
+            if sname == 'stage_d_covenants' and self.fail_covenants:
+                raise LlmError('OpenRouter connection failure', retryable=True)
+            payloads = {
+                'stage_d_credit_terms': {
+                    'parties': [{'party_id': 'p1', 'name': 'Borrower Ltd', 'roles': ['borrower'],
+                                 'status': 'supported', 'evidence_item_ids': ['#/texts/0']}],
+                    'relationships': [],
+                    'facilities': [{'facility_id': 'f1', 'type': 'term_loan', 'currency': 'USD',
+                                    'amount': {'value': 10_000_000, 'kind': 'commitment',
+                                               'status': 'supported', 'evidence_item_ids': ['#/texts/0']},
+                                    'lender_commitments': []}],
+                    'interest': [], 'issues': [],
+                },
+                'stage_d_maturity_repayment': {
+                    'maturity_terms': [{'facility_id': 'f1', 'stated_maturity_date': '2029-06-30',
+                                        'status': 'supported', 'evidence_item_ids': ['#/texts/1']}],
+                    'repayment_terms': [], 'call_protection': [], 'issues': [],
+                },
+                'stage_d_covenants': {
+                    'covenants': [{'covenant_id': 'cov-1', 'category': 'financial',
+                                   'name': 'Max Leverage', 'metric': 'Leverage Ratio', 'comparator': 'max',
+                                   'threshold_value': 4.5, 'threshold_unit': 'ratio',
+                                   'summary': 'Max 4.50x.', 'status': 'supported',
+                                   'evidence_item_ids': ['#/texts/2']}],
+                    'issues': [],
+                },
+                'stage_d_security_defaults': {
+                    'guarantees_and_security': [{'kind': 'unsecured', 'provider_party_ids': [],
+                                                 'provider_names': [], 'summary': 'Senior unsecured.',
+                                                 'status': 'supported', 'evidence_item_ids': ['#/texts/3']}],
+                    'defaults_and_remedies': [], 'issues': [],
+                },
+            }
+            return LlmResponse(json.dumps(payloads[sname]), kwargs['model'], 'chat_completions', {}, 0.01, {'kind': 'unknown'})
+
+    out_root = tmp_path / 'stage_d'
+    with pytest.raises(LlmError):
+        extract_credit_terms(
+            topic_map, chunks, client=PartialFailClient(fail_covenants=True),
+            output_root=out_root, run_id='s4-fail', trace_root=tmp_path / 'runs',
+        )
+
+    # 3 validated specialist checkpoints survived; NO manifest.json or document.extraction.json!
+    exec_dirs = [p for p in (out_root / doc['source_sha256']).iterdir() if p.is_dir()]
+    assert len(exec_dirs) == 1
+    failed_exec_dir = exec_dirs[0]
+    assert not (failed_exec_dir / 'manifest.json').exists()
+    assert not (failed_exec_dir / 'document.extraction.json').exists()
+    saved_specs = sorted(p.stem for p in (failed_exec_dir / 'specialists').glob('*.json'))
+    assert saved_specs == ['core_terms', 'maturity_repayment', 'security_defaults']
+
+    # Explicit opt-in resumption reuses the 3 validated specialists and calls LLM ONLY for covenants!
+    calls.clear()
+    resumed = extract_credit_terms(
+        topic_map, chunks, client=PartialFailClient(fail_covenants=False),
+        output_root=out_root, resume_execution_dir=failed_exec_dir,
+        run_id='s4-resume', trace_root=tmp_path / 'runs',
+    )
+    assert [c[0] for c in calls] == ['stage_d_covenants']
+    assert resumed['status'] == 'completed'
+    assert resumed['covenants'][0]['threshold_value'] == 4.5
+    assert resumed['maturity_terms'][0]['stated_maturity_date'] == '2029-06-30'
+    assert resumed['guarantees_and_security'][0]['kind'] == 'unsecured'
+    completed_manifests = list(out_root.rglob('manifest.json'))
+    assert len(completed_manifests) == 1
+    assert json.loads(completed_manifests[0].read_text())['resumed_from'] == str(failed_exec_dir.resolve())
+
+    # Mismatched model invalidates checkpoints on resume (re-runs all 4)
+    calls.clear()
+    extract_credit_terms(
+        topic_map, chunks, client=PartialFailClient(fail_covenants=False),
+        model='gpt-5.6-luna', output_root=out_root, resume_execution_dir=failed_exec_dir,
+        trace_root=tmp_path / 'runs',
+    )
+    assert len(calls) == 4
+
+    # Normal call WITHOUT resume_execution_dir NEVER silently replays completed Stage 4!
+    calls.clear()
+    extract_credit_terms(
+        topic_map, chunks, client=PartialFailClient(fail_covenants=False),
+        output_root=out_root, trace_root=tmp_path / 'runs',
+    )
+    assert len(calls) == 4
+
+    # Invalid / conflicting resume_execution_dir raises ValueError
+    with pytest.raises(ValueError, match='existing directory'):
+        extract_credit_terms(
+            topic_map, chunks, client=PartialFailClient(fail_covenants=False),
+            output_root=out_root, resume_execution_dir=tmp_path / 'does-not-exist',
+            trace_root=tmp_path / 'runs',
+        )
+    with pytest.raises(ValueError, match='reuse_cache=False'):
+        run_pipeline(tmp_path / 'doc.pdf', reuse_cache=False, resume_execution_dir=failed_exec_dir)

@@ -182,22 +182,35 @@ def summarize_run(run_id: str, *, trace_root='tmp/runs', debug=False):
     def aggregate(rows):
         usage_missing = sum(token_count(r,'input_tokens') is None
                             or token_count(r,'output_tokens') is None for r in rows)
-        costs, unknown = {}, 0
+        costs, reported_costs, estimated_costs, unknown = {}, {}, {}, 0
         for row in rows:
             cost = row.get('cost') or {}
-            if cost.get('kind') in ('estimated','reported') and isinstance(cost.get('amount'),(int,float)) and cost.get('currency'):
+            kind = cost.get('kind')
+            if kind in ('estimated','reported') and isinstance(cost.get('amount'),(int,float)) and cost.get('currency'):
                 currency = cost['currency']
                 costs[currency] = costs.get(currency,0) + cost['amount']
+                if kind == 'reported':
+                    reported_costs[currency] = reported_costs.get(currency, 0) + cost['amount']
+                else:
+                    estimated_costs[currency] = estimated_costs.get(currency, 0) + cost['amount']
             else: unknown += 1
         return {'request_count':len(rows),'failed_requests':sum(failed(r) for r in rows),
                 'retry_requests':sum(r.get('attempt',1)>1 for r in rows),
                 'input_tokens':sum(token_count(r,'input_tokens') or 0 for r in rows),
                 'output_tokens':sum(token_count(r,'output_tokens') or 0 for r in rows),
                 'unknown_usage_requests':usage_missing,'known_cost_by_currency':costs,
+                'reported_cost_by_currency':reported_costs,
+                'estimated_cost_by_currency':estimated_costs,
                 'unknown_cost_requests':unknown,'cost_complete':unknown==0,
-                'estimated_cost_requests':sum(r.get('cost',{}).get('kind')=='estimated' for r in rows),
+                'reported_cost_requests':sum((r.get('cost') or {}).get('kind')=='reported' for r in rows),
+                'estimated_cost_requests':sum((r.get('cost') or {}).get('kind')=='estimated' for r in rows),
                 'total_request_latency_seconds':sum(r.get('latency_seconds',0) for r in rows)}
-    result = {'run_id':run_id, **aggregate(calls)}
+    result = {
+        'run_id':run_id,
+        **aggregate(calls),
+        'gateways': sorted({r['gateway'] for r in calls if isinstance(r.get('gateway'), str) and r['gateway']}),
+        'upstream_providers': sorted({r['upstream_provider'] for r in calls if isinstance(r.get('upstream_provider'), str) and r['upstream_provider']}),
+    }
     for field in ('model','stage','source_sha256', 'execution_id'):
         fallback = 'legacy' if field == 'execution_id' else 'unknown'
         keys = sorted({r.get(field, fallback) for r in calls})

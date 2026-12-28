@@ -425,3 +425,122 @@ def test_s3_end_to_end_sends_compact_wire_and_preserves_full_b5_items(tmp_path):
     saved = json.loads(artifact.definitions_json_path.read_text())
     assert saved['profile']['wire_format'] == 's3.1-compact-v1'
     assert saved['definitions'][0]['evidence'][0]['container_path'] == []
+
+
+def test_s3_adaptive_timeout_splits_multi_group_batch_and_resumes_partial_split(tmp_path):
+    from credit_agreement_extractor.llm import LlmError
+
+    topic_map, chunks = _make_artifacts_with_definitions(tmp_path)
+    calls = []
+
+    class SplitOnParentClient:
+        def __init__(self, fail_s2: bool = False):
+            self.fail_s2 = fail_s2
+
+        def complete(self, system, evidence, **kwargs):
+            n_passages = len(evidence['passages'])
+            item_ids = sorted(evidence['items'])
+            calls.append((n_passages, item_ids, kwargs['reasoning_effort']))
+            if n_passages == 4:
+                raise LlmError('OpenRouter connection failure', retryable=True)
+            if self.fail_s2 and '#/texts/2' in item_ids:
+                raise LlmError('OpenRouter HTTP 402', retryable=False, status=402)
+            defs = [
+                {'term': f'Term-{iid.split("/")[-1]}', 'aliases': [],
+                 'evidence_item_ids': [iid], 'context_item_ids': [], 'cross_references': []}
+                for iid in item_ids
+            ]
+            return LlmResponse(
+                json.dumps({'definitions': defs}),
+                kwargs['model'], kwargs['api_style'], {}, 0.05, {'kind': 'unknown'},
+            )
+
+    # First run: parent 4-passage batch times out -> splits into 2+2; -s1 succeeds and checkpoints,
+    # -s2 fails with non-retryable HTTP 402 (stops cleanly without losing -s1 checkpoint).
+    with pytest.raises(LlmError, match='402'):
+        build_definitions_index(
+            topic_map, chunks, client=SplitOnParentClient(fail_s2=True),
+            run_id='split-partial', trace_root=tmp_path / 'runs',
+        )
+    assert [c[0] for c in calls] == [4, 2, 2]
+    events = [json.loads(line) for line in (tmp_path / 'runs/split-partial/events.jsonl').read_text().splitlines()]
+    split_events = [e for e in events if e.get('event') == 'batch_split']
+    assert len(split_events) == 1
+    assert split_events[0]['child_batch_ids'] == ['e1-batch-000001-s1', 'e1-batch-000001-s2']
+
+    # Second run: detects existing -s1 checkpoint, reuses -s1 with 0 LLM calls, runs ONLY -s2!
+    calls.clear()
+    artifact = build_definitions_index(
+        topic_map, chunks, client=SplitOnParentClient(fail_s2=False),
+        run_id='split-resume', trace_root=tmp_path / 'runs',
+    )
+    assert len(calls) == 1
+    assert calls[0][0] == 2 and calls[0][1] == ['#/texts/2', '#/texts/3']
+    assert artifact.definition_count == 4
+
+    # Third run: parent merged checkpoint now exists -> 0 LLM calls!
+    calls.clear()
+    reused = build_definitions_index(
+        topic_map, chunks, client=SplitOnParentClient(fail_s2=False),
+        trace_root=tmp_path / 'runs',
+    )
+    assert reused.cached is True and len(calls) == 0
+
+
+def test_s3_single_group_timeout_steps_down_reasoning_effort_and_respects_messages(tmp_path):
+    from credit_agreement_extractor.llm import LlmError
+
+    topic_map, chunks = _make_artifacts_with_definitions(tmp_path)
+    # Trim map to 1 single contract_definitions group so it cannot split further
+    tmap_data = json.loads(topic_map.topic_map_json_path.read_text())
+    tmap_data['topics']['contract_definitions'] = tmap_data['topics']['contract_definitions'][:1]
+    topic_map.topic_map_json_path.write_text(json.dumps(tmap_data))
+
+    efforts = []
+
+    class StepDownClient:
+        def complete(self, system, evidence, **kwargs):
+            efforts.append(kwargs['reasoning_effort'])
+            if len(efforts) == 1:
+                raise LlmError('OpenRouter chat response incomplete', retryable=True)
+            return LlmResponse(
+                json.dumps({'definitions': [
+                    {'term': 'Applicable Margin', 'aliases': [],
+                     'evidence_item_ids': ['#/texts/0'], 'context_item_ids': [], 'cross_references': []},
+                ]}),
+                kwargs['model'], kwargs['api_style'], {}, 0.05, {'kind': 'unknown'},
+            )
+
+    art = build_definitions_index(
+        topic_map, chunks, client=StepDownClient(),
+        reasoning_effort='medium', run_id='stepdown-chat', trace_root=tmp_path / 'runs',
+    )
+    assert efforts == ['medium', 'low']
+    assert art.definition_count == 1
+    events = [json.loads(line) for line in (tmp_path / 'runs/stepdown-chat/events.jsonl').read_text().splitlines()]
+    assert any(e.get('event') == 'batch_effort_stepdown' and e['to_effort'] == 'low' for e in events)
+
+    # Messages style steps down directly from high -> none (never unsupported medium/low)
+    efforts.clear()
+    art_msg = build_definitions_index(
+        topic_map, chunks, client=StepDownClient(),
+        model='qwen3.8-flash', reasoning_effort='high', api_style='messages',
+        force=True, trace_root=tmp_path / 'runs',
+    )
+    assert efforts == ['high', 'none']
+    assert art_msg.definition_count == 1
+
+    # Non-retryable error (401) stops immediately without step-down or split
+    non_retry_calls = 0
+
+    class AuthFailClient:
+        def complete(self, *a, **k):
+            nonlocal non_retry_calls
+            non_retry_calls += 1
+            raise LlmError('OpenRouter HTTP 401', retryable=False, status=401)
+
+    with pytest.raises(LlmError, match='401'):
+        build_definitions_index(
+            topic_map, chunks, client=AuthFailClient(), force=True, trace_root=tmp_path / 'runs',
+        )
+    assert non_retry_calls == 1

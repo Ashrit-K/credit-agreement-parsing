@@ -344,3 +344,57 @@ def test_cli_trace_root_parses_and_loads_nested_runs(project):
         assert [r['run_id'] for r in w.runs()] == ['golden-ds-011']
     finally:
         w.close()
+
+
+def test_workbench_explicit_provider_controls_and_api_config(project, monkeypatch):
+    monkeypatch.setenv('LLM_PROVIDER', 'opencode')
+    received = []
+    w = Workbench(project, pipeline=lambda *a, **k: received.append(k) or {'ok': True})
+    server = make_server(w)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f'http://127.0.0.1:{server.server_port}'
+    try:
+        config = json.load(urlopen(base + '/api/config'))
+        assert config['providers'] == ['opencode', 'openrouter']
+        assert config['defaults']['provider'] == 'opencode'
+        assert 'opencode' in config['models_by_provider']
+        assert 'openrouter' in config['models_by_provider']
+        assert config['models_by_provider']['opencode']['qwen3.8-flash'] == 'messages'
+        assert config['models_by_provider']['openrouter']['qwen3.8-flash'] == 'chat_completions'
+        assert 'deepseek-v4-pro' in config['openrouter_model_map']
+
+        # Invalid provider rejected before starting worker
+        with pytest.raises(ValueError, match='Unsupported LLM provider'):
+            w.start_job({'document_id': '011_credit_agreement.pdf', 'provider': 'bogus'})
+
+        # Explicit provider='openrouter' allows custom vendor/model slugs and qwen3.8-flash medium
+        job_or = w.start_job({
+            'document_id': '011_credit_agreement.pdf',
+            'provider': 'openrouter',
+            'model': 'anthropic/claude-sonnet-5.6',
+            'classification_model': 'qwen3.8-flash',
+            'classification_reasoning_effort': 'medium',
+        })
+        assert wait_job(w, job_or['run_id'])['job']['status'] == 'completed'
+        assert received[-1]['provider'] == 'openrouter'
+        assert received[-1]['model'] == 'anthropic/claude-sonnet-5.6'
+
+        # Explicit provider='opencode' rejects custom vendor/model slugs and qwen3.8-flash medium
+        with pytest.raises(ValueError, match='API route'):
+            w.start_job({
+                'document_id': '011_credit_agreement.pdf',
+                'provider': 'opencode',
+                'model': 'anthropic/claude-sonnet-5.6',
+            })
+        with pytest.raises(ValueError, match='Messages accepts only'):
+            w.start_job({
+                'document_id': '011_credit_agreement.pdf',
+                'provider': 'opencode',
+                'classification_model': 'qwen3.8-flash',
+                'classification_reasoning_effort': 'medium',
+            })
+    finally:
+        server.shutdown()
+        server.server_close()
+        w.close()

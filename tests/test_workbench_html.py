@@ -10,8 +10,8 @@ def test_shell_has_actual_run_controls_and_no_inline_source_execution():
     path = Path(credit_agreement_extractor.__file__).with_name('workbench.html')
     assert path.exists(), 'The real pipeline workbench shell is missing'
     html = path.read_text()
-    for identifier in ('document-select', 'classification-model', 'extraction-model',
-                       'classification-effort', 'extraction-effort', 'debug', 'start',
+    for identifier in ('document-select', 'provider', 'classification-model', 'extraction-model',
+                       'model-presets', 'classification-effort', 'extraction-effort', 'debug', 'start',
                        'run-select', 'rail', 'inspector', 'source-pdf', 'reuse-cache'):
         assert f'id="{identifier}"' in html
     assert '/api/runs' in html and '/snapshots/' in html
@@ -19,6 +19,8 @@ def test_shell_has_actual_run_controls_and_no_inline_source_execution():
     assert 'Illustrative preview' not in html
     assert 'epoch' in html  # stale run-switch responses are guarded
     assert "reuse_cache:$('reuse-cache').checked" in html
+    assert "provider:$('provider').value" in html
+    assert 'Billed: ' in html and 'Upstream: ' in html and 'Gateway: ' in html
 
 
 def test_shell_script_parses_in_node():
@@ -153,6 +155,44 @@ if(body.children[0].tag!=='pre')throw Error('Raw JSON toggle should render pre')
 modeBtn.onclick();
 if(body.children[0].tag!=='div')throw Error('Tree toggle should restore div tree');
 '''
+    ])
+    result = subprocess.run([node, '-'], input=program, text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_openrouter_cost_label_and_model_validation_helpers_work_in_node():
+    node = shutil.which('node')
+    if not node:
+        return
+    html = Path(credit_agreement_extractor.__file__).with_name('workbench.html').read_text()
+    script = re.findall(r'<script>(.*?)</script>', html, re.S)[0]
+    fn_cost = re.search(r'^function formatCostSummary\(.*$', script, re.M).group(0)
+    re_slug = re.search(r'^const OPENROUTER_SLUG_RE=.*$', script, re.M).group(0)
+    fn_val = re.search(r'^function validateModelInput\(.*$', script, re.M).group(0)
+    program = '\n'.join([
+        fn_cost,
+        re_slug,
+        r'''
+let providerVal='openrouter';
+const config={defaults:{provider:'openrouter'},models_by_provider:{opencode:{'deepseek-v4-pro':'chat_completions'},openrouter:{'deepseek-v4-pro':'chat_completions'}}};
+const $=id=>id==='provider'?{value:providerVal}:null;
+function mkInput(v){return {value:v,err:'',attrs:{},setCustomValidity(m){this.err=m},setAttribute(k,val){this.attrs[k]=val},removeAttribute(k){delete this.attrs[k]}}}
+''',
+        fn_val,
+        r'''
+const [l1,v1]=formatCostSummary({reported_cost_requests:2,estimated_cost_requests:0,reported_cost_by_currency:{USD:0.12345},known_cost_by_currency:{USD:0.12345}});
+if(l1!=='Reported billed cost'||v1!=='USD 0.12345')throw Error('reported cost label failed: '+l1+' / '+v1);
+const [l2,v2]=formatCostSummary({reported_cost_requests:0,estimated_cost_requests:2,known_cost_by_currency:{USD:0.5}});
+if(l2!=='Known estimated cost'||v2!=='USD 0.50000')throw Error('estimated cost label failed');
+const [l3]=formatCostSummary({reported_cost_requests:1,estimated_cost_requests:1,reported_cost_by_currency:{USD:0.1},estimated_cost_by_currency:{USD:0.2},known_cost_by_currency:{USD:0.3}});
+if(l3!=='Cost (reported + est.)')throw Error('mixed cost label failed');
+if(!validateModelInput(mkInput('anthropic/claude-sonnet-5.6')))throw Error('openrouter slug should pass');
+if(!validateModelInput(mkInput('deepseek-v4-pro')))throw Error('openrouter preset should pass');
+if(validateModelInput(mkInput('not-a-valid-slug')))throw Error('invalid openrouter slug should fail');
+providerVal='opencode';
+if(validateModelInput(mkInput('anthropic/claude-sonnet-5.6')))throw Error('opencode must reject custom slug');
+if(!validateModelInput(mkInput('deepseek-v4-pro')))throw Error('opencode preset should pass');
+''',
     ])
     result = subprocess.run([node, '-'], input=program, text=True, capture_output=True)
     assert result.returncode == 0, result.stderr

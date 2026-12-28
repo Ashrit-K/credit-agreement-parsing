@@ -57,7 +57,7 @@ SYSTEM_PROMPT = (
     '- Return JSON only matching the required schema; do not repeat topic definitions or provide reasoning outside the JSON.'
 )
 
-MATURITY_REPAYMENT_PROMPT_VERSION = 'maturity-repayment-v3'
+MATURITY_REPAYMENT_PROMPT_VERSION = 'maturity-repayment-v4'
 MATURITY_REPAYMENT_SYSTEM_PROMPT = (
     'You are an expert credit legal agreement extractor. Extract maturity/termination/extension terms, principal repayment and amortization schedules, voluntary/mandatory prepayments, and call protection/prepayment premiums from the supplied original passages.\n'
     '\n'
@@ -70,6 +70,7 @@ MATURITY_REPAYMENT_SYSTEM_PROMPT = (
     '- stated_maturity_date MUST be an exact ISO calendar date YYYY-MM-DD or null. Put relative dates (such as "first anniversary of the Closing Date" or "12 months after the Signing Date"), formulas, or prose maturity rules ONLY in maturity_formula, never in stated_maturity_date.\n'
     '- Express amortization_rate_per_period and premium_rate as numeric fractions (e.g. 0.01 for 1%, 0.0025 for 0.25%), never percentage-unit numbers or strings.\n'
     '- Preserve step-down schedules, non-call windows, make-whole formulas, and mandatory prepayment triggers faithfully.\n'
+    '- Do NOT classify standard Eurodollar, SOFR, or interest-period break-funding / breakage-cost indemnities (reimbursement of lender funding losses upon mid-period prepayment) as call_protection (such as make_whole) unless the agreement imposes an actual prepayment premium, call fee, or make-whole penalty.\n'
     '\n'
     'Citations, definitions, and status:\n'
     '- Cite supplied evidence_item_ids for every record; whenever a date, rate, or material rule comes from relevant_definitions, include that definition\'s item_id in evidence_item_ids.\n'
@@ -80,7 +81,7 @@ MATURITY_REPAYMENT_SYSTEM_PROMPT = (
     '- Return JSON only matching the required schema; do not provide reasoning outside the JSON.'
 )
 
-COVENANTS_PROMPT_VERSION = 'covenants-v3'
+COVENANTS_PROMPT_VERSION = 'covenants-v4'
 COVENANTS_SYSTEM_PROMPT = (
     'You are an expert credit legal agreement extractor. Extract material financial, affirmative, negative, and reporting covenants from the supplied original passages.\n'
     '\n'
@@ -91,6 +92,7 @@ COVENANTS_SYSTEM_PROMPT = (
     '- Use unique covenant_id values (e.g. cov-1, cov-2).\n'
     '- Capture financial covenant metrics, comparators (max/min/equal/incurrence/prohibition/requirement/other), numeric threshold_value when stated as a single number, threshold_unit (e.g. ratio, USD, percent, days), threshold_schedule when thresholds step down/up over time, testing_frequency, and a concise faithful summary.\n'
     '- Capture key negative covenants (debt, liens, restricted payments, asset sales, investments, mergers) and material affirmative/reporting covenants.\n'
+    '- Do NOT duplicate mandatory prepayment sweeps (such as asset sale, debt issuance, equity issuance, or excess cash flow Net Cash Proceeds prepayment requirements) as covenants (especially not category="financial"); mandatory prepayments belong in repayment terms, not covenants.\n'
     '\n'
     'Citations, definitions, and grounding:\n'
     '- Cite supplied evidence_item_ids for every record; whenever a threshold, metric definition, or basket cap comes from relevant_definitions, include that definition\'s item_id in evidence_item_ids and populate threshold_value/threshold_unit rather than leaving them null.\n'

@@ -18,6 +18,7 @@ from .extraction_specialist import (
     MaturityRepaymentSpecialist,
     PROMPT_VERSION,
     SecurityDefaultSpecialist,
+    WIRE_FORMAT,
 )
 from .retrieval import document_hash
 from .topic_map import TopicMapArtifact
@@ -49,10 +50,11 @@ SPECIALIST_CLASSES = {
 
 @traced('S4.4')
 def _persist(result, primary_packet, *, output_root, model, reasoning_effort, api_style,
+             destination: Path | None = None,
              definitions_path=None, definitions_used=None, specialist_meta=None,
-             all_requested_topics=None):
+             all_requested_topics=None, resumed_from: str | None = None):
     """Manifest-last completion in a fresh folder, never replace a saved run."""
-    destination = Path(output_root) / result['document_id'] / uuid4().hex
+    destination = destination or (Path(output_root) / result['document_id'] / uuid4().hex)
     result_path, manifest_path = destination / 'document.extraction.json', destination / 'manifest.json'
     atomic_json(result_path, result)
     manifest = dict(
@@ -76,11 +78,17 @@ def _persist(result, primary_packet, *, output_root, model, reasoning_effort, ap
         manifest['definitions_used'] = definitions_used
     if specialist_meta is not None:
         manifest['specialists'] = specialist_meta
+    if resumed_from is not None:
+        manifest['resumed_from'] = resumed_from
     atomic_json(manifest_path, manifest)
     current_trace().event('extraction_artifact', {'result_path': str(result_path),
                                                   'manifest_path': str(manifest_path)})
     current_trace().snapshot('S4.4-manifest', manifest)
     return result
+
+
+def _specialist_checkpoint_path(base_dir: Path, name: str) -> Path:
+    return base_dir / 'specialists' / f'{name}.json'
 
 
 @traced('S4.1')
@@ -93,7 +101,9 @@ def extract_credit_terms(topic_map: TopicMapArtifact, chunks: ChunkArtifact, *,
                          specialists: tuple[str, ...] | list[str] | None = None,
                          client=None,
                          model='deepseek-v4-pro', reasoning_effort='high', api_style=None,
-                         output_root: str | Path = 'tmp/stage_d', debug=False,
+                         output_root: str | Path = 'tmp/stage_d',
+                         resume_execution_dir: str | Path | None = None,
+                         debug=False,
                          run_id=None, trace_root='tmp/runs') -> dict:
     """Extract all agreed credit-term families from a completed, bound topic map.
 
@@ -102,6 +112,12 @@ def extract_credit_terms(topic_map: TopicMapArtifact, chunks: ChunkArtifact, *,
     (E2) plus bounded lookup (E3), and validates through D3. Specialist 1
     (core_terms) runs first so secondary specialists can cross-reference canonical
     party and facility IDs in parallel.
+
+    Validated per-specialist outputs are persisted under the execution directory
+    as they complete so explicit opt-in ``resume_execution_dir`` can finish a
+    partially failed run without repaying for already-validated specialists.
+    Normal calls (``resume_execution_dir=None``) always execute fresh Stage 4
+    extraction and never silently replay a completed Stage 4 result.
     """
     if specialists is None:
         selected_names = list(SPECIALIST_NAMES)
@@ -110,8 +126,19 @@ def extract_credit_terms(topic_map: TopicMapArtifact, chunks: ChunkArtifact, *,
             raise ValueError(f'Unknown or empty specialists selection; allowed: {SPECIALIST_NAMES}.')
         selected_names = list(dict.fromkeys(specialists))
 
+    resume_dir: Path | None = None
+    if resume_execution_dir is not None:
+        resume_dir = Path(resume_execution_dir).resolve()
+        if not resume_dir.is_dir():
+            raise ValueError('resume_execution_dir must be an existing directory.')
+
     trace = current_trace()
     options = dict(debug=debug, run_id=trace.run_id, trace_root=trace_root)
+    execution_dir = Path(output_root) / chunks.source_sha256 / uuid4().hex
+    trace.event('extraction_execution_dir', {
+        'execution_dir': str(execution_dir),
+        'resume_execution_dir': str(resume_dir) if resume_dir is not None else None,
+    })
 
     definitions_artifact = None
     definitions_index = None
@@ -122,6 +149,10 @@ def extract_credit_terms(topic_map: TopicMapArtifact, chunks: ChunkArtifact, *,
             **options,
         )
         definitions_index = json.loads(definitions_artifact.definitions_json_path.read_bytes())
+
+    definitions_sha256 = (
+        document_hash(definitions_index) if definitions_index is not None else None
+    )
 
     def make_retriever(name: str):
         topics = list(SPECIALIST_TOPICS[name])
@@ -141,14 +172,93 @@ def extract_credit_terms(topic_map: TopicMapArtifact, chunks: ChunkArtifact, *,
 
         return retrieve
 
+    def build_specialist_fingerprint(name: str, spec, pkt: dict,
+                                     reference_context: dict | None) -> dict:
+        return {
+            'schema_version': 1,
+            'source_sha256': chunks.source_sha256,
+            'specialist': name,
+            'prompt_version': spec.prompt_version,
+            'wire_format': WIRE_FORMAT,
+            'model': model or 'deepseek-v4-pro',
+            'reasoning_effort': reasoning_effort,
+            'api_style': api_style,
+            'evidence_sha256': document_hash(pkt),
+            'definitions_sha256': definitions_sha256,
+            'reference_context_sha256': (
+                document_hash(reference_context) if reference_context else None
+            ),
+        }
+
+    def persist_specialist_checkpoint(name: str, spec, fp: dict, res: dict,
+                                      used_model: str | None, used_style: str | None) -> None:
+        atomic_json(_specialist_checkpoint_path(execution_dir, name), {
+            'schema_version': 1,
+            'fingerprint': fp,
+            'specialist': name,
+            'prompt_version': spec.prompt_version,
+            'had_evidence': spec.had_evidence,
+            'model': used_model,
+            'api_style': used_style,
+            'definitions_metadata': spec.last_definitions_metadata,
+            'result': res,
+        })
+
     def run_one(name: str, reference_context: dict | None = None):
         spec = SPECIALIST_CLASSES[name]()
+        retriever = make_retriever(name)
+        prefetched_pkt: dict | None = None
+
+        if resume_dir is not None:
+            prefetched_pkt = retriever()
+            expected_fp = build_specialist_fingerprint(name, spec, prefetched_pkt, reference_context)
+            ckpt_path = _specialist_checkpoint_path(resume_dir, name)
+            if ckpt_path.is_file():
+                try:
+                    saved = json.loads(ckpt_path.read_text(encoding='utf-8'))
+                    if (isinstance(saved, dict)
+                            and saved.get('specialist') == name
+                            and saved.get('fingerprint') == expected_fp):
+                        items = {
+                            item['item_id']: item
+                            for groups in prefetched_pkt['topics'].values()
+                            for group in groups
+                            for role in ('evidence', 'context')
+                            for item in group[role]
+                        }
+                        if definitions_index and definitions_index.get('definitions'):
+                            for defn in definitions_index['definitions']:
+                                for role in ('evidence', 'context'):
+                                    for item in defn.get(role, []):
+                                        items.setdefault(item['item_id'], item)
+                        validated_res = spec.validate_output(
+                            saved['result'], set(items), reference_context,
+                        )
+                        spec.had_evidence = bool(saved.get('had_evidence'))
+                        spec.last_definitions_metadata = saved.get('definitions_metadata')
+                        used_model = saved.get('model')
+                        used_style = saved.get('api_style')
+                        persist_specialist_checkpoint(
+                            name, spec, expected_fp, validated_res, used_model, used_style,
+                        )
+                        trace.event('specialist_reused', {
+                            'stage': 'S4.2',
+                            'specialist': name,
+                            'resume_execution_dir': str(resume_dir),
+                        })
+                        return name, spec, validated_res, prefetched_pkt, items, used_model, used_style
+                except (OSError, ValueError, TypeError, KeyError):
+                    pass
+
+        effective_retriever = (lambda: prefetched_pkt) if prefetched_pkt is not None else retriever
         res, pkt, items, used_model, used_style = spec.run(
-            make_retriever(name),
+            effective_retriever,
             client=client, model=model, reasoning_effort=reasoning_effort,
             api_style=api_style, definitions_index=definitions_index,
             reference_context=reference_context, **options,
         )
+        fp = build_specialist_fingerprint(name, spec, pkt, reference_context)
+        persist_specialist_checkpoint(name, spec, fp, res, used_model, used_style)
         return name, spec, res, pkt, items, used_model, used_style
 
     with trace.bind(source_sha256=chunks.source_sha256):
@@ -272,9 +382,11 @@ def extract_credit_terms(topic_map: TopicMapArtifact, chunks: ChunkArtifact, *,
         )
         return _persist(
             completed, primary_packet, output_root=output_root,
+            destination=execution_dir,
             model=used_model, reasoning_effort=reasoning_effort, api_style=used_style,
             definitions_path=definitions_artifact.definitions_json_path if definitions_artifact else None,
             definitions_used=defs_used,
             specialist_meta=specialist_meta,
             all_requested_topics=all_requested_topics,
+            resumed_from=str(resume_dir) if resume_dir is not None else None,
         )

@@ -151,6 +151,52 @@ def _compact_definition_item(item: dict) -> dict:
     return compact
 
 
+def _is_timeout_or_incomplete_error(error: LlmError) -> bool:
+    """Identify retryable timeout/incomplete failures suitable for adaptive split/step-down."""
+    if not error.retryable:
+        return False
+    if error.status in (408, 504):
+        return True
+    if error.status is not None:
+        return False
+    msg = str(error).lower()
+    return any(tok in msg for tok in ('timeout', 'timed out', 'connection', 'incomplete', 'no text'))
+
+
+def _split_definition_batch(batch: dict) -> tuple[dict, dict]:
+    """Losslessly split a multi-passage compact S3.1 batch into two balanced halves."""
+    passages = batch.get('passages') or []
+    if len(passages) < 2:
+        raise ValueError('Cannot split a definition batch with fewer than 2 passages.')
+    mid = len(passages) // 2
+    items_map = batch.get('items') or {}
+
+    def subset(half_passages: list[dict]) -> dict:
+        half_items: dict[str, dict] = {}
+        for passage in half_passages:
+            for key in ('evidence_item_ids', 'context_item_ids'):
+                for iid in passage.get(key) or ():
+                    if iid in items_map and iid not in half_items:
+                        half_items[iid] = items_map[iid]
+        return {'passages': half_passages, 'items': half_items}
+
+    return subset(passages[:mid]), subset(passages[mid:])
+
+
+def _step_down_reasoning_effort(effort: str, api_style: str) -> str | None:
+    """Return the next lower valid reasoning_effort tier for a single-group timeout."""
+    if api_style == 'messages':
+        return 'none' if effort == 'high' else None
+    return {
+        'max': 'high',
+        'xhigh': 'high',
+        'high': 'medium',
+        'medium': 'low',
+        'low': 'minimal',
+        'minimal': 'none',
+    }.get(effort)
+
+
 def compact_and_batch_definition_groups(groups: list[dict], max_characters: int) -> list[dict]:
     """Losslessly compact B5 definition groups and pack batches on wire size."""
     if max_characters <= 0:
@@ -349,45 +395,79 @@ def build_definitions_index(topic_map: TopicMapArtifact, chunks: ChunkArtifact, 
     live_client = client or default_llm_client()
     batch_schema = DefinitionsBatchResponse.model_json_schema()
     stopped = Event()
+    max_split_depth = 4
+    max_stepdowns = 2
 
-    def process_batch(index: int) -> tuple[list[dict], int]:
-        batch = batches[index]
-        batch_id = f'e1-batch-{index + 1:06d}'
-        allowed_set = set(batch['items'])
+    def _try_load_checkpoint(ckpt_path: Path, allowed_set: set[str]) -> list[dict] | None:
+        if not ckpt_path.exists() or force:
+            return None
+        try:
+            cached = json.loads(ckpt_path.read_text())
+            if (isinstance(cached, dict) and cached.get('profile') == profile
+                    and cached.get('model_returned') == model):
+                return _validate_batch_entries({'definitions': cached['definitions']}, allowed_set)
+        except (ValueError, KeyError, TypeError):
+            pass
+        return None
+
+    def _process_unit(
+        unit_batch: dict,
+        batch_id: str,
+        cur_effort: str,
+        split_depth: int,
+        stepdown_used: int,
+    ) -> tuple[list[dict], int]:
+        allowed_set = set(unit_batch['items'])
         ckpt_path = checkpoints / f'{batch_id}.json'
-        accepted = None
-        calls = 0
-        if ckpt_path.exists() and not force:
-            try:
-                cached = json.loads(ckpt_path.read_text())
-                if (isinstance(cached, dict) and cached.get('profile') == profile
-                        and cached.get('model_returned') == model):
-                    accepted = _validate_batch_entries({'definitions': cached['definitions']}, allowed_set)
-            except (ValueError, KeyError, TypeError):
-                pass
+        accepted = _try_load_checkpoint(ckpt_path, allowed_set)
         if accepted is not None:
             trace.event('batch_reused', {'stage': 'S3.1', 'source_sha256': chunks.source_sha256,
                                          'batch_id': batch_id})
             return accepted, 0
 
+        # Resume partially completed adaptive split without repeating finished sub-batches.
+        if (not force and len(unit_batch['passages']) > 1 and split_depth < max_split_depth):
+            left_id, right_id = f'{batch_id}-s1', f'{batch_id}-s2'
+            if (checkpoints / f'{left_id}.json').exists() or (checkpoints / f'{right_id}.json').exists():
+                left_batch, right_batch = _split_definition_batch(unit_batch)
+                left_entries, left_calls = _process_unit(
+                    left_batch, left_id, cur_effort, split_depth + 1, stepdown_used,
+                )
+                if stopped.is_set():
+                    return [], left_calls
+                right_entries, right_calls = _process_unit(
+                    right_batch, right_id, cur_effort, split_depth + 1, stepdown_used,
+                )
+                merged = left_entries + right_entries
+                atomic_json(ckpt_path, {
+                    'profile': profile,
+                    'definitions': merged,
+                    'model_returned': model,
+                    'split_children': [left_id, right_id],
+                })
+                return merged, left_calls + right_calls
+
+        calls = 0
         validation_feedback = None
         for attempt in range(1, 3):
             if stopped.is_set():
                 return [], calls
             attempt_id = uuid4().hex
             evidence_payload = {
-                'passages': batch['passages'],
-                'items': batch['items'],
+                'passages': unit_batch['passages'],
+                'items': unit_batch['items'],
             }
             if validation_feedback is not None:
                 evidence_payload['validation_feedback'] = validation_feedback
             trace.event('batch_attempt', {
                 'stage': 'S3.1', 'source_sha256': chunks.source_sha256,
                 'batch_id': batch_id, 'attempt': attempt, 'attempt_id': attempt_id,
+                'reasoning_effort': cur_effort,
             })
             trace.snapshot('S3.1-request', {
                 'batch_id': batch_id, 'attempt': attempt, 'attempt_id': attempt_id,
                 'system': SYSTEM_PROMPT, 'evidence': evidence_payload, 'profile': profile,
+                'effective_reasoning_effort': cur_effort,
             })
             try:
                 calls += 1
@@ -396,7 +476,7 @@ def build_definitions_index(topic_map: TopicMapArtifact, chunks: ChunkArtifact, 
                                 prompt_version=PROMPT_VERSION):
                     response = live_client.complete(
                         SYSTEM_PROMPT, evidence_payload, model=model,
-                        reasoning_effort=reasoning_effort, api_style=style,
+                        reasoning_effort=cur_effort, api_style=style,
                         json_schema=batch_schema, schema_name='e1_defined_terms',
                     )
                 trace.snapshot('S3.1-response', {
@@ -406,10 +486,13 @@ def build_definitions_index(topic_map: TopicMapArtifact, chunks: ChunkArtifact, 
                 if response.model != model or response.api_style != style:
                     raise LlmError('Returned model or API style differs from the requested configuration.')
                 accepted = _validate_batch_entries(json.loads(response.text), allowed_set)
-                atomic_json(ckpt_path, {
+                ckpt_payload = {
                     'profile': profile, 'definitions': accepted,
                     'model_returned': response.model, 'usage': response.usage, 'cost': response.cost,
-                })
+                }
+                if cur_effort != reasoning_effort:
+                    ckpt_payload['effective_reasoning_effort'] = cur_effort
+                atomic_json(ckpt_path, ckpt_payload)
                 trace.event('batch_validated', {'stage': 'S3.1', 'batch_id': batch_id,
                                                 'attempt': attempt, 'attempt_id': attempt_id})
                 break
@@ -435,10 +518,54 @@ def build_definitions_index(topic_map: TopicMapArtifact, chunks: ChunkArtifact, 
                     'batch_id': batch_id, 'attempt': attempt, 'attempt_id': attempt_id,
                     'error_type': type(error).__name__, 'details': diagnostics,
                 })
+                if isinstance(error, LlmError) and _is_timeout_or_incomplete_error(error):
+                    if len(unit_batch['passages']) > 1 and split_depth < max_split_depth:
+                        left_batch, right_batch = _split_definition_batch(unit_batch)
+                        left_id, right_id = f'{batch_id}-s1', f'{batch_id}-s2'
+                        trace.event('batch_split', {
+                            'stage': 'S3.1', 'source_sha256': chunks.source_sha256,
+                            'batch_id': batch_id,
+                            'child_batch_ids': [left_id, right_id],
+                            'split_depth': split_depth + 1,
+                            'passage_counts': [len(left_batch['passages']), len(right_batch['passages'])],
+                        })
+                        left_entries, left_calls = _process_unit(
+                            left_batch, left_id, cur_effort, split_depth + 1, stepdown_used,
+                        )
+                        if stopped.is_set():
+                            return [], calls + left_calls
+                        right_entries, right_calls = _process_unit(
+                            right_batch, right_id, cur_effort, split_depth + 1, stepdown_used,
+                        )
+                        merged = left_entries + right_entries
+                        atomic_json(ckpt_path, {
+                            'profile': profile,
+                            'definitions': merged,
+                            'model_returned': model,
+                            'split_children': [left_id, right_id],
+                        })
+                        return merged, calls + left_calls + right_calls
+                    next_effort = _step_down_reasoning_effort(cur_effort, style)
+                    if stepdown_used < max_stepdowns and next_effort is not None:
+                        trace.event('batch_effort_stepdown', {
+                            'stage': 'S3.1', 'source_sha256': chunks.source_sha256,
+                            'batch_id': batch_id,
+                            'from_effort': cur_effort, 'to_effort': next_effort,
+                        })
+                        sub_entries, sub_calls = _process_unit(
+                            unit_batch, batch_id, next_effort, split_depth, stepdown_used + 1,
+                        )
+                        return sub_entries, calls + sub_calls
+                    raise
                 if attempt == 2 or (isinstance(error, LlmError) and not error.retryable):
                     raise
                 stopped.wait(0.25)
         return accepted or [], calls
+
+    def process_batch(index: int) -> tuple[list[dict], int]:
+        return _process_unit(
+            batches[index], f'e1-batch-{index + 1:06d}', reasoning_effort, 0, 0,
+        )
 
     def run_batch(index: int) -> tuple[list[dict], int]:
         batch_id = f'e1-batch-{index + 1:06d}'

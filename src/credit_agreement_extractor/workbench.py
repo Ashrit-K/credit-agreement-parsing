@@ -21,11 +21,17 @@ from .workbench_data import (SNAPSHOT, build_workbench_snapshot_index, checked_p
                              project_batches, project_stages, read_events,
                              snapshot_metadata, summary)
 
-DEFAULTS = {'model':'deepseek-v4-pro', 'reasoning_effort':'high',
+DEFAULTS = {'provider': None, 'model':'deepseek-v4-pro', 'reasoning_effort':'high',
             'classification_model':'deepseek-v4.1-flash',
             'classification_reasoning_effort':'medium', 'use_hierarchy':True,
             'reuse_cache':True, 'debug':True}
 ID = re.compile(r'[A-Za-z0-9_-]{1,100}')
+PROVIDERS = ('opencode', 'openrouter')
+
+
+def _default_provider() -> str:
+    from .config import LlmSettings
+    return str(LlmSettings().provider)
 
 
 class Workbench:
@@ -185,6 +191,10 @@ class Workbench:
             raise ValueError('A registered PDF is required')
         path = self.source_path(document_id)
         options = {**DEFAULTS, **{k:v for k,v in settings.items() if k in DEFAULTS}}
+        provider = _default_provider() if options['provider'] is None else options['provider']
+        if not isinstance(provider, str) or provider not in PROVIDERS:
+            raise ValueError('Unsupported LLM provider')
+        options['provider'] = provider
         for field in ('use_hierarchy','reuse_cache','debug'):
             if not isinstance(options[field],bool):
                 raise ValueError('Boolean setting required')
@@ -193,14 +203,14 @@ class Workbench:
             if (not isinstance(val,str) or '..' in val or val.startswith('/') or val.endswith('/')
                 or not re.fullmatch(r'[A-Za-z0-9_.:/-]{1,120}',val)):
                 raise ValueError('Invalid model identifier')
-            if resolve_api_style(val) is None:
+            if resolve_api_style(val, provider=provider) is None:
                 raise ValueError('Model has no configured API route')
         for field in ('reasoning_effort','classification_reasoning_effort'):
-            if options[field] not in ('none','minimal','low','medium','high','xhigh'):
+            if options[field] not in ('none','minimal','low','medium','high','xhigh','max'):
                 raise ValueError('Invalid reasoning effort')
         for model, effort in [('model','reasoning_effort'),
                              ('classification_model','classification_reasoning_effort')]:
-            if resolve_api_style(options[model]) == 'messages' and options[effort] not in ('none','high'):
+            if resolve_api_style(options[model], provider=provider) == 'messages' and options[effort] not in ('none','high'):
                 raise ValueError('Messages accepts only none or high reasoning')
         with self._lock:
             if self._owner_lock.closed:
@@ -279,6 +289,7 @@ class Workbench:
         index_sig = (
             debug.stat().st_mtime_ns if debug.exists() else None,
             tuple(s['filename'] for s in snapshots),
+            len(events),
             historical,
         )
         cached_index = self._snapshot_index_cache.get(run_id)
@@ -286,7 +297,7 @@ class Workbench:
             snapshot_labels, exchanges = cached_index[1]
         else:
             snapshot_labels, exchanges = build_workbench_snapshot_index(
-                folder, snapshots, historical=historical,
+                folder, snapshots, historical=historical, events=events,
             )
             self._snapshot_index_cache[run_id] = (index_sig, (snapshot_labels, exchanges))
         return {'run_id':run_id,'job':job,'events':events,'stages':project_stages(events,job),
@@ -330,10 +341,21 @@ def make_server(workbench, port=0):
                 if parts == ['']:
                     return self.respond(200,Path(__file__).with_name('workbench.html').read_text(),'text/html; charset=utf-8')
                 if parts == ['api','config']:
-                    from .llm import MODEL_ROUTES, resolve_api_style
-                    models = {m: resolve_api_style(m) for m in MODEL_ROUTES}
-                    return self.respond(200,{'token':workbench.token,'defaults':DEFAULTS,'models':models,
-                        'routes':{'documents':'/api/documents','runs':'/api/runs','config':'/api/config'}})
+                    from .llm import MODEL_ROUTES, OPENROUTER_MODEL_MAP, resolve_api_style
+                    default_provider = _default_provider()
+                    models_by_provider = {
+                        prov: {m: resolve_api_style(m, provider=prov) for m in MODEL_ROUTES}
+                        for prov in PROVIDERS
+                    }
+                    return self.respond(200,{
+                        'token':workbench.token,
+                        'defaults':{**DEFAULTS, 'provider': default_provider},
+                        'providers':list(PROVIDERS),
+                        'models':models_by_provider[default_provider],
+                        'models_by_provider':models_by_provider,
+                        'openrouter_model_map':dict(OPENROUTER_MODEL_MAP),
+                        'routes':{'documents':'/api/documents','runs':'/api/runs','config':'/api/config'},
+                    })
                 if parts == ['api','documents']:
                     return self.respond(200,workbench.documents())
                 if parts == ['api','runs']:

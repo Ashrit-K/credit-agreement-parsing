@@ -119,8 +119,8 @@ def test_validate_security_defaults_accepts_explicit_unsecured_kind():
 
 def test_stage_d_prompts_encode_all_four_precision_and_citation_rules():
     assert PROMPT_VERSION == 'credit-terms-v5'
-    assert MATURITY_REPAYMENT_PROMPT_VERSION == 'maturity-repayment-v3'
-    assert COVENANTS_PROMPT_VERSION == 'covenants-v3'
+    assert MATURITY_REPAYMENT_PROMPT_VERSION == 'maturity-repayment-v4'
+    assert COVENANTS_PROMPT_VERSION == 'covenants-v4'
     assert SECURITY_DEFAULTS_PROMPT_VERSION == 'security-defaults-v3'
 
     # Clean structured formatting: no mid-sentence hard wraps and no user-side output_schema reference
@@ -165,6 +165,14 @@ def test_stage_d_prompts_encode_all_four_precision_and_citation_rules():
     assert 'unsecured' in sec_low
     assert 'federal reserve' in sec_low
     assert 'negative-lien' in sec_low or 'negative lien' in sec_low
+
+    # Rule 5 (Dec 28 held-out guards): exclude break-funding from call_protection and
+    # exclude mandatory prepayment sweeps from covenants (especially category="financial").
+    mat_low = MATURITY_REPAYMENT_SYSTEM_PROMPT.lower()
+    assert 'break-funding' in mat_low and 'call_protection' in mat_low and 'make_whole' in mat_low
+    cov_low = COVENANTS_SYSTEM_PROMPT.lower()
+    assert 'mandatory prepayment sweeps' in cov_low and 'net cash proceeds' in cov_low
+    assert 'category="financial"' in cov_low
 
 
 def test_maturity_specialist_recovers_on_attempt_2_after_prose_date_d3_rejection(tmp_path):
