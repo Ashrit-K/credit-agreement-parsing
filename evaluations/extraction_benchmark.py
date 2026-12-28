@@ -310,7 +310,7 @@ def build_report(root):
             'failed_stage':failed[0]['stage'] if failed else None}
         calls=[e for e in events if e.get('event')=='llm_attempt']
         diagnostics['http_statuses']=sorted({e['http_status'] for e in calls if 'http_status' in e})
-        if status['status']=='failed' and diagnostics['failed_stage']=='B2' and not calls:
+        if status['status']=='failed' and diagnostics['failed_stage'] in ('B2', 'S2.2') and not calls:
             # A pure local reproduction establishes the exact pre-call cause.
             from credit_agreement_extractor.topic_passages import build_passage_packets
             chunks = next((root/'documents'/doc_id).rglob('document.chunks.json'))

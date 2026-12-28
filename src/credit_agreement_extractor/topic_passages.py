@@ -11,7 +11,13 @@ import hashlib
 import json
 from pydantic import BaseModel, ConfigDict, Field
 from .chunk_validation import _validate_document
-from .topic_taxonomy import VOCABULARY, PARENT_TOPICS, TAXONOMY_VERSION
+from .topic_taxonomy import (
+    LEGACY_SUBTOPIC_PARENTS,
+    PARENT_TOPICS,
+    SUPPORTED_TAXONOMY_VERSIONS,
+    TAXONOMY_VERSION,
+    VOCABULARY,
+)
 
 
 class PassageGroup(BaseModel):
@@ -123,13 +129,74 @@ def build_passage_packets(document: dict, *,
     return packets
 
 
-def validate_passage_classifications(data: dict, document: dict, packets: list[dict]) -> list[dict]:
+def _compact_wire_item(item: dict, prev_heading_ids: tuple[str, ...] | None) -> tuple[dict, tuple[str, ...]]:
+    """Build a lossless S2.2 wire item without duplicate text or Docling plumbing."""
+    compact: dict = {'item_id': item['item_id']}
+    item_type = item.get('item_type')
+    if item_type and item_type != 'text':
+        compact['item_type'] = item_type
+    compact['text'] = item.get('text') or ''
+    heading_ids = tuple(
+        h['item_id'] for h in item.get('heading_path', [])
+        if isinstance(h, dict) and 'item_id' in h
+    )
+    if heading_ids and heading_ids != prev_heading_ids:
+        compact['heading_ids'] = list(heading_ids)
+    return compact, heading_ids
+
+
+def compact_passage_packet(packet: dict) -> dict:
+    """Compact one canonical passage packet for S2.2 LLM wire transport.
+
+    Drops duplicate original_text, internal Docling plumbing (parent_id,
+    container_path), per-item pages, and per-item heading_path repetition while
+    preserving all item IDs, core/allowed citation scope, verbatim text,
+    chunk-level heading_path, transition-only heading_ids, and table content.
+    """
+    wire_items = []
+    prev_heading: tuple[str, ...] | None = None
+    for item in packet.get('items', []):
+        compact_item, prev_heading = _compact_wire_item(item, prev_heading)
+        wire_items.append(compact_item)
+
+    wire_neighbors = []
+    prev_neighbor_heading: tuple[str, ...] | None = None
+    for item in packet.get('neighbor_items', []):
+        compact_item, prev_neighbor_heading = _compact_wire_item(item, prev_neighbor_heading)
+        wire_neighbors.append(compact_item)
+
+    compact_headings = [
+        {k: h[k] for k in ('item_id', 'depth', 'text') if k in h}
+        for h in packet.get('heading_path', [])
+        if isinstance(h, dict) and 'item_id' in h
+    ]
+
+    result: dict = {
+        'chunk_id': packet['chunk_id'],
+        'core_item_ids': list(packet['core_item_ids']),
+        'allowed_item_ids': list(packet['allowed_item_ids']),
+    }
+    if compact_headings:
+        result['heading_path'] = compact_headings
+    result['items'] = wire_items
+    result['neighbor_items'] = wire_neighbors
+    if 'content' in packet:
+        result['content'] = packet['content']
+    return result
+
+
+def validate_passage_classifications(data: dict, document: dict, packets: list[dict], *,
+                                     taxonomy_version: str = TAXONOMY_VERSION) -> list[dict]:
     """Strict model-facing validation followed by ordered provenance enrichment.
 
     `packets` may be one batch. A source item in another target's packet is not
     automatically citable: every group is checked against its target's scope.
     """
     _validate_document(document)
+    vocab = SUPPORTED_TAXONOMY_VERSIONS.get(taxonomy_version)
+    if vocab is None:
+        raise ValueError(f'Unsupported taxonomy version: {taxonomy_version!r}.')
+    parent_map = LEGACY_SUBTOPIC_PARENTS if taxonomy_version in ('credit-topics-v1', 'credit-topics-v2') else PARENT_TOPICS
     parsed = PassageResponse.model_validate(data)
     targets = {p['chunk_id']:p for p in packets}
     if len(targets) != len(packets): raise ValueError('Duplicate target packet.')
@@ -146,7 +213,7 @@ def validate_passage_classifications(data: dict, document: dict, packets: list[d
         if not allowed <= set(order): raise ValueError('Packet contains noncanonical references.')
         labels = {}
         for label in row.topics:
-            if label.topic not in VOCABULARY or label.topic in labels:
+            if label.topic not in vocab or label.topic in labels:
                 raise ValueError('Unknown or duplicate topic.')
             groups = []
             for group in label.groups:
@@ -168,15 +235,15 @@ def validate_passage_classifications(data: dict, document: dict, packets: list[d
                 groups.append((tuple(sorted(evidence,key=order.__getitem__)),
                                tuple(sorted(context,key=order.__getitem__))))
             labels[label.topic] = groups
-        for child, parent in PARENT_TOPICS.items():
+        for child, parent in parent_map.items():
             if child in labels: labels.setdefault(parent, []).extend(labels[child])
         output = []
-        for topic in VOCABULARY:
+        for topic in vocab:
             if topic not in labels: continue
             enriched = []
             for evidence, context in sorted(set(labels[topic]), key=lambda g: (
                 tuple(order[i] for i in g[0]), tuple(order[i] for i in g[1]))):
-                identity = [document['source_sha256'],TAXONOMY_VERSION,topic,evidence,context]
+                identity = [document['source_sha256'],taxonomy_version,topic,evidence,context]
                 group_id = 'passage-'+hashlib.sha256(json.dumps(identity).encode()).hexdigest()
                 selected_owners = {owners[i] for i in evidence+context}
                 enriched.append({'group_id':group_id,'evidence_item_ids':list(evidence),
@@ -190,7 +257,8 @@ def validate_passage_classifications(data: dict, document: dict, packets: list[d
     return [rows[p['chunk_id']] for p in packets]
 
 
-def revalidate_passage_rows(rows: list[dict], document: dict, packets: list[dict]) -> list[dict]:
+def revalidate_passage_rows(rows: list[dict], document: dict, packets: list[dict], *,
+                            taxonomy_version: str = TAXONOMY_VERSION) -> list[dict]:
     """Never trust enriched checkpoint/map metadata; recompute and compare it.
 
     Model answers have a deliberately smaller schema than saved groups. Strip
@@ -201,6 +269,7 @@ def revalidate_passage_rows(rows: list[dict], document: dict, packets: list[dict
         {'topic':t['topic'],'groups':[
             {k:g[k] for k in ('evidence_item_ids','context_item_ids')} for g in t['groups']]}
         for t in r['topics']]} for r in rows]
-    verified = validate_passage_classifications({'classifications':raw},document,packets)
+    verified = validate_passage_classifications(
+        {'classifications':raw},document,packets,taxonomy_version=taxonomy_version)
     if verified != rows: raise ValueError('Passage metadata or ordering differs from canonical provenance.')
     return verified

@@ -46,9 +46,9 @@ def test_rejects_invalid_requests(topics):
 
 def test_empty_topic_and_subtopic_are_explicit():
     doc, mapped = inputs()
-    result = retrieval.select_topic_groups(doc, mapped, topics=['interest_and_fees.pik_toggle'])
-    assert result['topics'] == {'interest_and_fees.pik_toggle': []}
-    assert result['empty_topics'] == ['interest_and_fees.pik_toggle']
+    result = retrieval.select_topic_groups(doc, mapped, topics=['covenants'])
+    assert result['topics'] == {'covenants': []}
+    assert result['empty_topics'] == ['covenants']
 
 
 @pytest.mark.parametrize('field,value', [
@@ -145,7 +145,7 @@ def test_public_api_persists_distinct_requests_and_traces(tmp_path):
     assert first.evidence_json_path.exists()
     assert (chunks_path.read_bytes(), map_path.read_bytes()) == before
     events = [json.loads(line) for line in (tmp_path / 'runs/retrieval-test/events.jsonl').read_text().splitlines()]
-    assert {'B4', 'B5'} <= {e.get('stage') or e.get('data', {}).get('stage') for e in events}
+    assert {'S2.4', 'S2.5'} <= {e.get('stage') or e.get('data', {}).get('stage') for e in events}
 
 
 def test_table_requires_canonical_cells_and_preserves_them():

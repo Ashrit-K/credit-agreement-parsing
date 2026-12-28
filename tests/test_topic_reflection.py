@@ -61,13 +61,16 @@ def test_reflection_supplies_shared_topic_definitions(tmp_path):
     client = FakeClient()
     reflect_topics(chunks, client=client, trace_root=tmp_path/'runs')
     evidence = client.calls[0][0]
-    assert 'topic_definitions' in evidence
-    assert evidence['topic_definitions'] == topic_taxonomy.TOPIC_DEFINITIONS
-    assert set(evidence['topic_definitions']) == set(evidence['taxonomy'])
-    assert all(definition.strip() for definition in evidence['topic_definitions'].values())
-    assert 'prepayment premiums' in evidence['topic_definitions']['repayment_and_prepayment.call_protection']
-    assert 'useful evidence' in client.systems[0]
-    assert 'supplied topic definitions' in client.systems[0]
+    system = client.systems[0]
+    assert 'taxonomy' not in evidence
+    assert 'topic_definitions' not in evidence
+    assert set(evidence) == {'chunks'}
+    assert 'useful evidence' in system
+    assert 'Approved topics and definitions:' in system
+    for topic_id, definition in topic_taxonomy.TOPIC_DEFINITIONS.items():
+        assert definition.strip()
+        assert f'- {topic_id}: {definition}' in system
+    assert 'prepayment premiums' in system
 
 
 def test_reflection_routes_qwen_messages_without_substitution(tmp_path):
@@ -114,9 +117,13 @@ def test_invalid_classifications(change):
 
 def test_parent_and_no_labels():
     chunks=document('PIK')['chunks']
-    rows=validate_classifications({'classifications':[{'chunk_id':'chunk-000001','topics':[
-        {'topic':'interest_and_fees.pik_toggle','item_ids':['#/texts/0']}]}]},chunks)
-    assert [t['topic'] for t in rows[0]['topics']]==['interest_and_fees','interest_and_fees.pik_toggle']
+    # Flat v3 validates top-level topics; legacy v2 still propagates subtopics to parent.
+    v3_rows=validate_classifications({'classifications':[{'chunk_id':'chunk-000001','topics':[
+        {'topic':'interest_and_fees','item_ids':['#/texts/0']}]}]},chunks)
+    assert [t['topic'] for t in v3_rows[0]['topics']]==['interest_and_fees']
+    v2_rows=validate_classifications({'classifications':[{'chunk_id':'chunk-000001','topics':[
+        {'topic':'interest_and_fees.pik_toggle','item_ids':['#/texts/0']}]}]},chunks,taxonomy_version='credit-topics-v2')
+    assert [t['topic'] for t in v2_rows[0]['topics']]==['interest_and_fees','interest_and_fees.pik_toggle']
     assert validate_classifications({'classifications':[{'chunk_id':'chunk-000001','topics':[]}]},chunks)[0]['topics']==[]
 
 
@@ -187,7 +194,7 @@ def test_invalid_output_retry_records_diagnostics(tmp_path):
     client=InvalidFirst()
     reflect_topics(chunks,client=client,debug=True,run_id='retry',trace_root=tmp_path/'runs')
     assert len(client.calls)==2
-    assert list((tmp_path/'runs'/'retry'/'debug').glob('B2-validation-error*.json'))
+    assert list((tmp_path/'runs'/'retry'/'debug').glob('S2.2-validation-error*.json'))
 
 
 def test_model_substitution_is_not_silently_accepted(tmp_path):
@@ -248,7 +255,7 @@ def test_concurrent_batches_are_bounded_and_traced(tmp_path, limit):
         active = 0
         peak = 0
 
-        @traced('C')
+        @traced('LLM')
         def complete(self, system, evidence, **kwargs):
             with lock:
                 self.active += 1
@@ -271,8 +278,8 @@ def test_concurrent_batches_are_bounded_and_traced(tmp_path, limit):
     assert [r['topics'][0]['groups'][0]['evidence_item_ids'] for r in rows] == [[f'#/texts/{i}'] for i in range(limit*2)]
     directory = tmp_path/'runs'/'parallel'
     events = [json.loads(line) for line in (directory/'events.jsonl').read_text().splitlines()]
-    parent = next(e['span_id'] for e in events if e['event']=='stage_started' and e['stage']=='B2')
-    starts = [e for e in events if e['event']=='stage_started' and e['stage']=='C']
+    parent = next(e['span_id'] for e in events if e['event']=='stage_started' and e['stage']=='S2.2')
+    starts = [e for e in events if e['event']=='stage_started' and e['stage']=='LLM']
     assert len(starts) == limit*2
     assert len({e['span_id'] for e in starts}) == limit*2
     assert all(e['parent_span_id']==parent and e['attempt']==1 for e in starts)
@@ -280,8 +287,8 @@ def test_concurrent_batches_are_bounded_and_traced(tmp_path, limit):
     calls = [e for e in events if e['event']=='llm_attempt']
     assert {(e['span_id'],e['batch_id'],e['attempt']) for e in calls} == {
         (e['span_id'],e['batch_id'],e['attempt']) for e in starts}
-    requests = list((directory/'debug').glob('B2-request-*.json'))
-    responses = list((directory/'debug').glob('B2-response-*.json'))
+    requests = list((directory/'debug').glob('S2.2-request-*.json'))
+    responses = list((directory/'debug').glob('S2.2-response-*.json'))
     assert len(requests) == len(responses) == limit*2
     assert len({p.name for p in requests+responses}) == limit*4
     request_data = [json.loads(p.read_text()) for p in requests]

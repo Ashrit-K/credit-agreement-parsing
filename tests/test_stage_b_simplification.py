@@ -36,8 +36,8 @@ def test_current_layout_profiles_outputs_and_traces(tmp_path):
     assert list((tmp_path/'stage-b-v2'/'b2-checkpoints').rglob('batch-*.json'))
     assert not (tmp_path/'b3-checkpoints').exists()
     snapshots = list((tmp_path/'runs'/'current'/'debug').glob('*.json'))
-    assert any(p.name.startswith('B2-request') for p in snapshots)
-    assert any(p.name.startswith('B3-final') for p in snapshots)
+    assert any(p.name.startswith('S2.2-request') for p in snapshots)
+    assert any(p.name.startswith('S2.3-final') for p in snapshots)
     assert not any(p.name.startswith('B4-') for p in snapshots)
 
 

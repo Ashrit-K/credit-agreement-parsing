@@ -60,12 +60,21 @@ def test_rejects_invalid_passages(change):
 
 def test_parent_groups_and_exact_deduplication():
     doc = source(); packets = passages.build_passage_packets(doc)[1:]
-    data = answer(topic='interest_and_fees.pik_toggle')
-    data['classifications'][0]['topics'].append(copy.deepcopy(data['classifications'][0]['topics'][0]))
-    data['classifications'][0]['topics'][-1]['topic'] = 'interest_and_fees'
-    rows = passages.validate_passage_classifications(data, doc, packets)
-    assert [t['topic'] for t in rows[0]['topics']] == ['interest_and_fees','interest_and_fees.pik_toggle']
-    assert all(len(t['groups']) == 1 for t in rows[0]['topics'])
+    # Flat v3 deduplicates identical groups within the same topic.
+    v3_data = answer(topic='interest_and_fees')
+    v3_data['classifications'][0]['topics'][0]['groups'].append(
+        copy.deepcopy(v3_data['classifications'][0]['topics'][0]['groups'][0])
+    )
+    v3_rows = passages.validate_passage_classifications(v3_data, doc, packets)
+    assert [t['topic'] for t in v3_rows[0]['topics']] == ['interest_and_fees']
+    assert len(v3_rows[0]['topics'][0]['groups']) == 1
+    # Legacy v2 subtopic-to-parent propagation remains supported when validating v2 history.
+    v2_data = answer(topic='interest_and_fees.pik_toggle')
+    v2_data['classifications'][0]['topics'].append(copy.deepcopy(v2_data['classifications'][0]['topics'][0]))
+    v2_data['classifications'][0]['topics'][-1]['topic'] = 'interest_and_fees'
+    v2_rows = passages.validate_passage_classifications(v2_data, doc, packets, taxonomy_version='credit-topics-v2')
+    assert [t['topic'] for t in v2_rows[0]['topics']] == ['interest_and_fees', 'interest_and_fees.pik_toggle']
+    assert all(len(t['groups']) == 1 for t in v2_rows[0]['topics'])
 
 
 def test_explicit_list_neighbors_are_atomic_and_heading_only_is_rejected():

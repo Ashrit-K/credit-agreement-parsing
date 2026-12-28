@@ -19,7 +19,12 @@ import subprocess
 from threading import RLock
 from urllib.parse import parse_qs, urlsplit
 
-from .topic_taxonomy import VOCABULARY, TOPIC_DEFINITIONS, TAXONOMY_VERSION
+from .topic_taxonomy import (
+    TAXONOMY_VERSION,
+    TOPIC_DEFINITIONS,
+    VOCABULARY,
+    normalize_legacy_topic,
+)
 
 
 class RevisionConflict(ValueError):
@@ -86,18 +91,26 @@ class AnnotationStore:
                 raise ValueError('Annotation file cannot be a symlink.')
             if path.exists():
                 result = json.loads(path.read_text())
-                if (result.get('schema_version') != 1 or result.get('taxonomy_version') not in ('credit-topics-v1', TAXONOMY_VERSION)
+                if (result.get('schema_version') != 1
+                        or result.get('taxonomy_version') not in ('credit-topics-v1', 'credit-topics-v2', TAXONOMY_VERSION)
                         or result.get('source_sha256') != document['source_sha256']
                         or result.get('catalog_sha256') != document['catalog_sha256']):
                     raise ValueError('Stored annotations do not match this evidence and taxonomy.')
-                # Additive compatibility view only: loading never rewrites the
-                # user's file. Old negatives cover only the old vocabulary;
-                # absence of the new label means unknown, not a negative label.
-                legacy = result['taxonomy_version'] == 'credit-topics-v1'
+                # Read-only compatibility view: loading never rewrites the
+                # user's file. Old v1 negatives exclude contract_definitions;
+                # deprecated v1/v2 subtopics fold cleanly into their v3 parents.
+                legacy_v1 = result['taxonomy_version'] == 'credit-topics-v1'
                 for record in result['annotations'].values():
+                    if 'topics' in record and isinstance(record['topics'], list):
+                        folded = {normalize_legacy_topic(t) for t in record['topics']}
+                        if any(t not in VOCABULARY for t in record['topics']):
+                            record['topics'] = [t for t in VOCABULARY if t in folded]
                     if 'reviewed_topics' not in record:
                         record['reviewed_topics'] = [t for t in VOCABULARY
-                                                    if not legacy or t != 'contract_definitions'] if record.get('reviewed') else []
+                                                    if not legacy_v1 or t != 'contract_definitions'] if record.get('reviewed') else []
+                    elif isinstance(record['reviewed_topics'], list) and any(t not in VOCABULARY for t in record['reviewed_topics']):
+                        folded_rev = {normalize_legacy_topic(t) for t in record['reviewed_topics']}
+                        record['reviewed_topics'] = [t for t in VOCABULARY if t in folded_rev]
                 result['taxonomy_version'] = TAXONOMY_VERSION
                 return result
             return {'schema_version': 1, 'purpose': 'human_evaluation_only',

@@ -134,7 +134,7 @@ def test_ui_does_not_reopen_completed_reviews_after_topic_addition():
     assert 'Previous labels saved · check' not in html
 
 
-@pytest.mark.parametrize('version,expected', [(None, 409), ('credit-topics-v1', 409), ('credit-topics-v2', 200)])
+@pytest.mark.parametrize('version,expected', [(None, 409), ('credit-topics-v1', 409), ('credit-topics-v2', 409), ('credit-topics-v3', 200)])
 def test_http_save_requires_current_taxonomy_before_claiming_coverage(tmp_path, version, expected):
     from io import BytesIO
     from types import SimpleNamespace

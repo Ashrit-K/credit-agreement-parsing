@@ -36,11 +36,10 @@ def test_multiple_labels_and_subtopic_parent_are_preserved():
     payload = make({'item_id':'a','text':'x'}, {})
     raw = answer(payload)
     raw['answers']['parties_and_roles']['noul'] = 0.5
-    raw['answers']['interest_and_fees.pik_toggle']['noul'] = 0.8
+    raw['answers']['interest_and_fees']['noul'] = 0.8
     result = decode(raw, payload)
-    assert set(result['topics']) == {'parties_and_roles','interest_and_fees',
-                                   'interest_and_fees.pik_toggle'}
-    assert result['probabilities']['interest_and_fees'] == 0.1
+    assert set(result['topics']) == {'parties_and_roles', 'interest_and_fees'}
+    assert result['probabilities']['covenants'] == 0.1
 
 
 @pytest.mark.parametrize('bad', [-0.1, 1.1, True, math.nan, '0.9'])

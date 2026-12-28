@@ -13,7 +13,7 @@ from .chunking import ChunkArtifact, _render_table
 from .conversion import ConversionArtifact
 from .retrieval import document_hash, select_topic_groups
 from .topic_map import TopicMapArtifact
-from .topic_taxonomy import VOCABULARY
+from .topic_taxonomy import SUPPORTED_TAXONOMY_VERSIONS, VOCABULARY
 from .tracing import atomic_json, current_trace, traced
 
 
@@ -32,8 +32,9 @@ def package_topic_evidence(document: dict, selection: dict, *,
     Revalidate the selection as a partial topic map first. This also makes the
     pure function safe to test/use independently of the persistence wrapper.
     """
+    vocab = SUPPORTED_TAXONOMY_VERSIONS.get(selection.get('taxonomy_version'), VOCABULARY)
     selected_map = {**selection, 'schema_version': 2,
-        'topics': {t: selection.get('topics', {}).get(t, []) for t in VOCABULARY}}
+        'topics': {t: selection.get('topics', {}).get(t, []) for t in vocab}}
     validated = select_topic_groups(document, selected_map,
                                     topics=selection.get('requested_topics'))
     if validated != selection:
@@ -74,21 +75,21 @@ def package_topic_evidence(document: dict, selection: dict, *,
     return result
 
 
-@traced('B4')
+@traced('S2.4')
 def _retrieve(document, topic_map, topics, **trace_options):
-    """Keep B4 observable even when called through the composed public API."""
+    """Keep S2.4 observable even when called through the composed public API."""
     current_trace().event('pipeline_layout', {'pipeline_layout': 'stage-b-v2'})
-    current_trace().snapshot('B4-input-artifacts', {'chunks': document, 'topic_map': topic_map})
+    current_trace().snapshot('S2.4-input-artifacts', {'chunks': document, 'topic_map': topic_map})
     selection = select_topic_groups(document, topic_map, topics=topics)
-    current_trace().snapshot('B4-selection', selection)
+    current_trace().snapshot('S2.4-selection', selection)
     return selection
 
 
-@traced('B5')
+@traced('S2.5')
 def _package(document, selection, canonical_document, **trace_options):
     current_trace().event('pipeline_layout', {'pipeline_layout': 'stage-b-v2'})
     result = package_topic_evidence(document, selection, canonical_document=canonical_document)
-    current_trace().snapshot('B5-evidence-packet', result)
+    current_trace().snapshot('S2.5-evidence-packet', result)
     return result
 
 

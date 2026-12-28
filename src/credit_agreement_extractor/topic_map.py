@@ -6,7 +6,7 @@ from pathlib import Path
 from .chunking import ChunkArtifact
 from .chunk_validation import _validate_document
 from .topic_reflection import TopicClassificationArtifact, validate_classifications
-from .topic_taxonomy import TAXONOMY_VERSION, VOCABULARY
+from .topic_taxonomy import SUPPORTED_TAXONOMY_VERSIONS, TAXONOMY_VERSION, VOCABULARY
 from .tracing import atomic_json, traced, current_trace
 from .topic_passages import build_passage_packets, packet_hash, revalidate_passage_rows, canonical_table_context
 
@@ -21,11 +21,13 @@ def build_topic_map_document(document, classifications, *, table_texts=None, can
     """Validate evidence and index labels in B1 reading order without mutation."""
     _validate_document(document)
     version = classifications.get('schema_version')
+    tax_ver = classifications.get('taxonomy_version')
+    vocab = SUPPORTED_TAXONOMY_VERSIONS.get(tax_ver)
     if (classifications.get('status') != 'completed' or type(version) is not int or version not in (1,2)
         or classifications.get('classification_status') != 'final'
         or classifications.get('source_sha256') != document['source_sha256']
-        or classifications.get('taxonomy_version') != TAXONOMY_VERSION
-        or classifications.get('taxonomy') != list(VOCABULARY)):
+        or vocab is None
+        or classifications.get('taxonomy') != list(vocab)):
         raise ValueError('Topic map requires matching completed classifications.')
     if version == 2:
         profile = classifications.get('profile', {})
@@ -44,11 +46,11 @@ def build_topic_map_document(document, classifications, *, table_texts=None, can
             raise ValueError('Unknown classification pipeline layout.')
         if profile.get('schema_version') != 2 or profile.get('packets_sha256') != packet_hash(packets):
             raise ValueError('Topic map passage packet hash or policy mismatch.')
-        rows = revalidate_passage_rows(classifications['classifications'],document,packets)
+        rows = revalidate_passage_rows(classifications['classifications'],document,packets,taxonomy_version=tax_ver)
     else:
         # Legacy citations retain their original meaning. Do not infer v2 roles.
-        rows = validate_classifications({'classifications':classifications['classifications']},document['chunks'])
-    topics = {topic:[] for topic in VOCABULARY}
+        rows = validate_classifications({'classifications':classifications['classifications']},document['chunks'],taxonomy_version=tax_ver)
+    topics = {topic:[] for topic in vocab}
     reading_order = {item_id:index for index,item_id in enumerate(document['source_reading_order'])}
     for row in rows:
         for label in row['topics']:
@@ -66,7 +68,7 @@ def build_topic_map_document(document, classifications, *, table_texts=None, can
             groups.sort(key=lambda g:(tuple(reading_order[i] for i in g['evidence_item_ids']),
                                       tuple(reading_order[i] for i in g['context_item_ids'])))
     result = {'schema_version':version,'status':'completed','source_sha256':document['source_sha256'],
-            'taxonomy_version':TAXONOMY_VERSION,'topics':topics,
+            'taxonomy_version':tax_ver,'topics':topics,
             'source_chunk_order':[c['chunk_id'] for c in document['chunks']],
             'unclassified_chunk_ids':[r['chunk_id'] for r in rows if not r['topics']]}
     if classifications.get('pipeline_layout', classifications.get('profile', {}).get('pipeline_layout')) == 'stage-b-v2':
@@ -79,7 +81,7 @@ def build_topic_map_document(document, classifications, *, table_texts=None, can
     return result
 
 
-@traced('B3')
+@traced('S2.3')
 def build_topic_map(chunks: ChunkArtifact, classifications: TopicClassificationArtifact, *,
                     conversion=None,
                     debug=False, run_id=None, trace_root='tmp/runs') -> TopicMapArtifact:
@@ -97,12 +99,12 @@ def build_topic_map(chunks: ChunkArtifact, classifications: TopicClassificationA
     result = build_topic_map_document(doc,classified,table_texts=table_texts,
                                      canonical_table_sha256=canonical_hash)
     trace = current_trace()
-    trace.snapshot('B3-input-artifacts', {'chunks':doc,'classifications':classified})
+    trace.snapshot('S2.3-input-artifacts', {'chunks':doc,'classifications':classified})
     filename = 'document.topic-passage-map.json' if result['schema_version'] == 2 else 'document.topic-map.json'
     directory = (classifications.classifications_json_path.parent
                  if result.get('pipeline_layout') == 'stage-b-v2'
                  else chunks.chunks_json_path.parent)
     destination = directory / filename
     atomic_json(destination,result)
-    trace.snapshot('B3-final',result)
+    trace.snapshot('S2.3-final',result)
     return TopicMapArtifact(chunks.source_sha256,destination)

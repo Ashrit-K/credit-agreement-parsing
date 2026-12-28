@@ -4,7 +4,7 @@ import hashlib
 import json
 
 from .chunk_validation import _validate_document
-from .topic_taxonomy import TAXONOMY_VERSION, VOCABULARY
+from .topic_taxonomy import SUPPORTED_TAXONOMY_VERSIONS, TAXONOMY_VERSION, VOCABULARY
 
 
 def document_hash(document: dict) -> str:
@@ -20,16 +20,20 @@ def select_topic_groups(document: dict, topic_map: dict, *, topics: list[str]) -
     broad request, invent a label, truncate evidence, or rank passages.
     """
     _validate_document(document)
+    map_tax_ver = topic_map.get('taxonomy_version')
+    map_vocab = SUPPORTED_TAXONOMY_VERSIONS.get(map_tax_ver) if map_tax_ver in ('credit-topics-v2', TAXONOMY_VERSION) else None
     if (not isinstance(topics, (list, tuple)) or not topics
-        or any(not isinstance(t, str) or t not in VOCABULARY for t in topics)):
+        or any(not isinstance(t, str) for t in topics)):
         raise ValueError('Request a nonempty list of approved taxonomy IDs.')
     if (type(topic_map.get('schema_version')) is not int
         or topic_map['schema_version'] != 2 or topic_map.get('status') != 'completed'
         or topic_map.get('source_sha256') != document['source_sha256']
-        or topic_map.get('taxonomy_version') != TAXONOMY_VERSION
+        or map_vocab is None
         or topic_map.get('chunks_document_sha256') != document_hash(document)):
         raise ValueError('Map identity/schema/hash mismatch; rebuild old maps with B3.')
-    if set(topic_map.get('topics', {})) != set(VOCABULARY):
+    if any(t not in map_vocab for t in topics):
+        raise ValueError('Request a nonempty list of approved taxonomy IDs.')
+    if set(topic_map.get('topics', {})) != set(map_vocab):
         raise ValueError('Map must contain the complete approved taxonomy.')
 
     # Index source items once. All provenance below is computed from B1,
@@ -38,7 +42,7 @@ def select_topic_groups(document: dict, topic_map: dict, *, topics: list[str]) -
     owners = {i: c['chunk_id'] for c in document['chunks'] for i in c['item_ids']}
     chunk_order = [c['chunk_id'] for c in document['chunks']]
     order = {i: n for n, i in enumerate(document['source_reading_order'])}
-    requested = [t for t in VOCABULARY if t in topics]
+    requested = [t for t in map_vocab if t in topics]
     selected = {}
     for topic in requested:
         groups = topic_map['topics'][topic]
@@ -56,7 +60,7 @@ def select_topic_groups(document: dict, topic_map: dict, *, topics: list[str]) -
                 raise ValueError('Unresolved, empty, duplicate or overlapping passage citations.')
             if evidence != sorted(evidence, key=order.__getitem__) or context != sorted(context, key=order.__getitem__):
                 raise ValueError('Passage citations must retain canonical reading order.')
-            identity = [document['source_sha256'], TAXONOMY_VERSION, topic, tuple(evidence), tuple(context)]
+            identity = [document['source_sha256'], map_tax_ver, topic, tuple(evidence), tuple(context)]
             expected_id = 'passage-' + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
             selected_owners = {owners[i] for i in evidence + context}
             expected = dict(group_id=expected_id, evidence_item_ids=evidence, context_item_ids=context,
@@ -75,6 +79,6 @@ def select_topic_groups(document: dict, topic_map: dict, *, topics: list[str]) -
             raise ValueError('Mapped groups must retain canonical source order.')
         selected[topic] = deepcopy(groups)
     return dict(schema_version=1, status='completed', pipeline_layout='stage-b-v2',
-        source_sha256=document['source_sha256'], taxonomy_version=TAXONOMY_VERSION,
+        source_sha256=document['source_sha256'], taxonomy_version=map_tax_ver,
         chunks_document_sha256=document_hash(document), requested_topics=requested,
         empty_topics=[t for t in requested if not selected[t]], topics=selected)
