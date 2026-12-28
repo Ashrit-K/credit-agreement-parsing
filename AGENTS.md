@@ -19,11 +19,20 @@ The authoritative numbered architecture and implementation status live in `docs/
 - Solid boxes and arrows are implemented and tested.
 - Dashed boxes and arrows are pending.
 - Purple boxes are LLM or other cognitive steps.
-- Component IDs are stable within their explicit layout. Current `stage-b-v2`
-  uses B1 chunks, B2 LLM classification, B3 map, B4 retrieval and B5 packaging.
-  Historical unmarked runs keep B2 heuristics, B3 classification and B4 map;
-  old B3 → new B2, old B4 → new B3, old B5 → new B4, old B6 → new B5.
-  Deleted heuristic B2 has no current counterpart. Preserve historical plans/reports.
+- Sequential canonical IDs (`stages.py`) follow execution order:
+  - **Stage 1 (`S1`, `S1.1`–`S1.11`, `S1.3a`)**: Convert *(legacy `A`, `A1`–`A11`, `A3.1`)*
+  - **Stage 2 (`S2.1`–`S2.5`)**: Chunk (`S2.1`), LLM classify (`S2.2`), Topic map (`S2.3`), Retrieve (`S2.4`), Package (`S2.5`) *(legacy `B1`–`B5`)*
+  - **Stage 3 (`S3.1`–`S3.4`)**: Definitions LLM index (`S3.1`), Validate/save (`S3.2`), Match (`S3.3`), Bounded lookup (`S3.4`) *(legacy `E1`, `E1.1`, `E2`, `E3`)*
+  - **Stage 4 (`S4.1`–`S4.4`)**: Orchestrate (`S4.1`), 4 Specialists (`S4.2`), Validate (`S4.3`), Persist (`S4.4`) *(legacy `D1`–`D4`)*
+  - **Shared (`LLM`)**: Cross-cutting OpenCode LLM Gateway *(legacy `C`; diagram `LLM.1`–`LLM.6`)*
+- On-disk cache/checkpoint paths (`tmp/converted/`, `tmp/stage_b/`, `tmp/stage_d/`,
+  `a10-disabled/`, `stage-b-v2/`, `b2-checkpoints/`, `e1-checkpoints/`) and
+  `pipeline_layout='stage-b-v2'` stay unchanged so zero existing caches or paid
+  checkpoints are invalidated. Readers (`tracing.py`, `review.py`,
+  `workbench_data.py`, `workbench.py`, `workbench.html`, `review.html`) accept
+  both canonical `S1–S4`/`LLM` and legacy `A/B/E/D/C` saved runs, while
+  preserving historical unmarked runs (`B2` heuristics, `B3` classification,
+  `B4` map). Preserve historical plans and evaluation reports untouched.
 
 Implemented Stage A behavior currently includes:
 
@@ -83,7 +92,11 @@ explicit `core_item_ids`, verified item citations, strict `json_schema` output,
 bounded retries with sanitized `validation_feedback` on attempt 2, and hash/settings-keyed
 validated checkpoints. Current APIs remove
 `classify_chunks`, `TopicSignalsArtifact`, phrase rules, signals inputs and `use_b2`.
-The shared versioned nine-topic vocabulary and subtopics remain in `topic_taxonomy.py`.
+The shared versioned flat nine-topic vocabulary (`credit-topics-v3`, folding
+legacy `interest_and_fees.pik_toggle` into `interest_and_fees` and
+`repayment_and_prepayment.call_protection` into `repayment_and_prepayment`)
+lives in `topic_taxonomy.py`, with read-only v1/v2 compatibility for saved
+classifications, topic maps, retrieval, Stage 4 extraction, and human annotations.
 Profiles/results and checkpoint identity declare `pipeline_layout='stage-b-v2'`;
 current checkpoints use `b2-checkpoints` and never silently reuse historical ones.
 Current classification/map files live under `tmp/stage_b/<source-sha256>/stage-b-v2/`
@@ -221,18 +234,23 @@ old B2 saved rule matches and B3/B4 labels, and
 unclassified chunks stay visible. Never substitute sample data or infer
 unrecorded substep progress.
 
-The local `workbench.py` / `workbench.html` now runs real A/B/D jobs and reuses
+The local `workbench.py` / `workbench.html` runs real Stage 1–4 jobs and reuses
 the read-only reviewer. Launch with `uv run --no-sync python -m
-credit_agreement_extractor.workbench --port 60900`; open `http://127.0.0.1:60900`.
+credit_agreement_extractor.workbench --port 60900` (optional `--trace-root`);
+open `http://127.0.0.1:60900`.
 Only registered corpus PDFs are accepted. One background document job and an
 exclusive controller lock prevent competing execution/restart recovery.
 Launch requires a same-origin token-bearing POST; selection/polling never starts
-work. UI defaults are B2 Flash/medium, D2 Pro/high, A10/debug on. The general C
-configuration is unchanged. Source files and human labels remain untouched.
-Actual A1–A11 boundaries, including cache/format/hierarchy skips, feed progress;
-A5/A6 configure, A8 converts. Never fabricate Docling per-page percentages.
-Saved layouts keep historical stage IDs; live debug-off events still refresh.
-Artifacts, model attempts, D3 diagnostics and original cited source pages are
+work. UI defaults are `S2.2` Flash/medium, `S4.2` Pro/high, `S1.10`/debug on.
+The general `LLM` Gateway configuration is unchanged. Source files and human
+labels remain untouched.
+Actual `S1.1`–`S1.11` boundaries (and legacy `A1`–`A11`), including
+cache/format/hierarchy skips, feed progress; `S1.5`/`S1.6` configure, `S1.8`
+converts. Never fabricate Docling per-page percentages.
+Saved layouts keep historical stage IDs for unmarked pre-`stage-b-v2` runs and
+normalize legacy `stage-b-v2` runs seamlessly onto the `S1`–`S4` + `LLM` rail;
+live debug-off events still refresh.
+Artifacts, model attempts, `S4.3` diagnostics and original cited source pages are
 inspectable. Never expose credentials or hidden reasoning. Phoenix remains deferred.
 
 - `docs/conversion_pipeline.md` is the authoritative architecture and status diagram.

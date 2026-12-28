@@ -4,6 +4,23 @@ This document is the authoritative view of the credit-agreement pipeline. The
 diagram distinguishes what exists today from the architecture we have agreed to
 build next.
 
+## Stage numbering & legacy crosswalk
+
+The pipeline uses sequential stage numbers in execution order (`Stage 1 → Stage 2
+→ Stage 3 → Stage 4`) plus an isolated cross-cutting **`LLM`** gateway. Earlier
+plans, historical evaluation reports, and existing on-disk cache folders retain
+their original lettered names (`A`, `B`, `E`, `D`, `C`); `stages.py` maps legacy
+IDs transparently so all saved runs and caches remain 100% compatible without
+re-running or invalidating checkpoints.
+
+| Canonical ID | Stage / step | Legacy `stage-b-v2` ID | Disk / cache path (unchanged) |
+| --- | --- | --- | --- |
+| `S1` (`S1.1`–`S1.11`, `S1.3a`) | **Stage 1 — Convert** (intake, OCR, Docling, `S1.10` hierarchy sidecar) | `A` (`A1`–`A11`, `A3.1`) | `tmp/converted/<sha256>/` (`a10-disabled/`) |
+| `S2.1`–`S2.5` | **Stage 2 — Index & Retrieve** (chunks, `S2.2` LLM classification, map, retrieve, package) | `B1`–`B5` | `tmp/stage_b/<sha256>/` (`stage-b-v2/`, `b2-checkpoints/`) |
+| `S3.1`–`S3.4` | **Stage 3 — Definitions** (`S3.1` LLM index, `S3.2` validate/save, `S3.3` match, `S3.4` lookup) | `E1`, `E1.1`, `E2`, `E3` | `tmp/stage_b/<sha256>/stage-b-v2/definitions/` (`e1-checkpoints/`) |
+| `S4.1`–`S4.4` | **Stage 4 — Extract & Validate** (orchestrator, `S4.2` 4 specialists, `S4.3` validate, `S4.4` persist) | `D1`–`D4` | `tmp/stage_d/<sha256>/<execution-id>/` |
+| `LLM` (`LLM.1`–`LLM.6`) | **Shared — LLM Gateway** (cross-cutting OpenCode routing & adapters) | `C` (`C1`–`C6`) | — |
+
 ## Python entry point
 
 ```python
@@ -13,7 +30,7 @@ artifact = convert_document("raw_documents/pdf/example.pdf")
 chunks = build_chunks(artifact)
 
 print(artifact.docling_json_path)
-print(artifact.hierarchy_json_path)  # A10 enabled by default; opt out with use_hierarchy=False
+print(artifact.hierarchy_json_path)  # S1.10 (legacy A10) enabled by default; opt out with use_hierarchy=False
 print(artifact.markdown_path)
 print(artifact.manifest_path)
 print(chunks.chunks_json_path)
@@ -495,14 +512,14 @@ debug-off runs still show real events. The source PDF and verified citations are
 available alongside readable artifacts. B2 batch counts preserve concurrent
 attempt identities, not invented completion percentages.
 
-UI defaults: B2 DeepSeek V4 Flash/medium, D2 DeepSeek V4 Pro/high, A10/debug on.
-D2 remains one combined extraction call. Controls override B2 and D2 independently.
+UI defaults: `S2.2` DeepSeek V4.1 Flash/medium, `S4.2` DeepSeek V4 Pro/high, `S1.10`/debug on.
+`S4.2` runs the 4 bounded extraction specialists (`core_terms` first, then secondary specialists in parallel). Controls override `S2.2` and `S4.2` independently.
 Only a deliberate launch spends API tokens; polling and history inspection are read-only.
 
 ```mermaid
 flowchart LR
     U1["U1 — Select corpus PDF<br/>Configure models / debug"] --> U2["U2 — One-job controller"]
-    U2 --> P["Existing A → B → D runner"]
+    U2 --> P["Existing Stage 1 → 2 → 3 → 4 runner"]
     P --> U3["U3 — Recorded live progress"]
     U3 --> U4["U4 — Artifact / source inspector<br/>Saved run switching"]
     classDef implemented fill:#e8f4ea,stroke:#2f7d32,stroke-width:2px;
@@ -510,17 +527,18 @@ flowchart LR
 ```
 
 Solid boxes/arrows indicate tested interface wiring. Purple inference remains
-inside B2 and D2 in the authoritative pipeline diagram below; Stage C stays
-cross-cutting, not an artifact-processing stage. The workbench is loopback-only,
-has launch origin/token checks and exclusive controller ownership, and preserves
-raw documents and ground-truth isolation.
+inside `S2.2`, `S3.1`, and `S4.2` in the authoritative pipeline diagram below;
+the shared **`LLM`** gateway stays cross-cutting, not an artifact-processing stage.
+The workbench is loopback-only, has launch origin/token checks and exclusive
+controller ownership, and preserves raw documents and ground-truth isolation.
 
 ### Architecture diagram
 
 Status and cognitive work use separate visual signals:
 
-- Capital letters identify major stages; numbers identify components within a
-  stage, such as `A10` or `B2`.
+- Sequential stage prefixes (`S1`–`S4`) identify major stages in execution order;
+  dotted numbers identify steps within a stage (such as `S1.10`, `S2.2`, `S3.1`,
+  or `S4.2`). The cross-cutting transport layer is labeled `LLM` (`LLM.1`–`LLM.6`).
 - Solid borders and arrows mean implemented and tested.
 - Dashed borders and arrows mean pending.
 - Amber boxes identify provisional planned steps whose design is still subject
@@ -528,107 +546,113 @@ Status and cognitive work use separate visual signals:
 - Purple boxes identify LLM or other cognitive inference steps, regardless of
   implementation status.
 
-A10, A11, and B1 are implemented and tested. Their boxes and the A11-to-B1
-connection are solid. B1-to-B2-to-B3 is solid; B2 is purple because it
-uses an LLM (`deepseek-v4.1-flash` default, `b2-passage-classification-v2`,
-strict `json_schema`, validation-feedback retry). B3-to-B4-to-B5 is solid.
-Stage E (`E1`, `E1.1`, `E2`, `E3`) is implemented and tested: `E1` is solid
-purple (batched LLM defined-term indexing using `deepseek-v4.1-flash`), while
-`E1.1`, `E2`, and `E3` are solid green deterministic validation, matching, and
-bounded on-demand lookup. Full 4-specialist Stage D (`D1–D4`: `core_terms`,
-`maturity_repayment`, `covenants`, `security_defaults`) is implemented and
-tested; `D2` is solid purple (`deepseek-v4-pro`/high default) and `D1`/`D3`/`D4`
-are solid green. Shared `C1–C6` transport is implemented with protocol-aware
-OpenCode inference URLs (`https://opencode.ai/inference/openai/v1` and
-`/anthropic/v1`), strict `json_schema` enforcement (wire `pattern`-stripping
-with full Python Pydantic checks), `300s`/`32768` defaults, and `2026-12-16`
-dated DeepSeek catalog pricing. CLI entry point: `uv run credit-extract` or
-`uv run python -m credit_agreement_extractor`. See the
-[2026-12-16 full-architecture evaluation](evaluations/2026-12-16-golden-full-architecture.md).
+Stage 1 (`S1.1`–`S1.11`, `S1.3a`) and Stage 2 (`S2.1`–`S2.5`) are implemented
+and tested. `S2.2` is purple because it uses an LLM (`deepseek-v4.1-flash`
+default, `b2-passage-classification-v3`, `s2.2-compact-v1` lossless wire
+compaction with system-embedded flat 9-topic `credit-topics-v3`
+`TOPIC_DEFINITIONS`, strict `json_schema`, validation-feedback retry). Stage 3 (`S3.1`–`S3.4`) is implemented and tested:
+`S3.1` is solid purple (batched LLM defined-term indexing using
+`deepseek-v4.1-flash`), while `S3.2`, `S3.3`, and `S3.4` are solid green
+deterministic validation, matching, and bounded on-demand lookup. Full
+4-specialist Stage 4 (`S4.1`–`S4.4`: `core_terms`, `maturity_repayment`,
+`covenants`, `security_defaults`) is implemented and tested; `S4.2` is solid
+purple (`deepseek-v4-pro`/high default) and `S4.1`/`S4.3`/`S4.4` are solid
+green. Shared `LLM.1`–`LLM.6` transport is implemented with selectable gateway backends
+(`LLM_PROVIDER=opencode` default or `openrouter`, plus CLI `--provider`):
+protocol-aware OpenCode inference URLs (`https://opencode.ai/inference/openai/v1`
+and `/anthropic/v1`, `2026-12-16` dated DeepSeek catalog pricing) and OpenRouter
+Chat Completions (`https://openrouter.ai/api/v1/chat/completions`, canonical
+model mapping + raw `vendor/model` slugs, `require_parameters: true`, `sort: price`,
+FP8+ quantization floor for DeepSeek models, `reasoning.exclude: true`, and exact
+reported `usage.cost`), strict `json_schema` enforcement (wire `pattern`-stripping
+with full Python Pydantic checks), and `300s`/`32768` defaults. CLI entry point:
+`uv run credit-extract` or `uv run python -m credit_agreement_extractor`. See the
+[2026-12-19 8/8 full-architecture evaluation](evaluations/2026-12-19-golden-full-architecture-8of8.md)
+and [2026-12-20 precision fixes & held-out battle test](evaluations/2026-12-20-precision-fixes-and-heldout-battletest.md).
 
 ```mermaid
 flowchart TD
-    subgraph A_GROUP["A — Document intake and conversion"]
+    subgraph S1_GROUP["Stage 1 (S1) — Document intake and conversion"]
         direction TB
-        A1["A1 — Input path<br/>PDF / HTML / HTM"] --> A2["A2 — Validate input<br/>Calculate SHA-256"]
-        A2 --> A3{"A3 — Valid cache?<br/>Development only"}
-        A3 -->|Cache hit| A3_1["A3.1 — Return<br/>cached artifact"]
-        A3 -->|Cache miss| A4{A4 — Document format router}
-        A2 -.->|Production target| A4
-        A4 -->|PDF| A5["A5 — Docling PDF<br/>OCR + heading inference"]
-        A4 -->|HTML| A6[A6 — Docling HTML]
-        A4 -->|Gzip HTML| A7[A7 — Decompress temporarily]
-        A7 --> A6
-        A5 --> A8[A8 — Canonical DoclingDocument]
-        A6 --> A8
-        A8 --> A9["A9 — Persist<br/>Docling JSON + Markdown"]
-        A9 -->|Hierarchy on: default| A10[A10 — Hierarchy sidecar]
-        A9 -->|Hierarchy off| A11
-        A10 --> A11["A11 — Finalize manifest<br/>Return conversion artifact"]
+        S1_1["S1.1 — Input path<br/>PDF / HTML / HTM"] --> S1_2["S1.2 — Validate input<br/>Calculate SHA-256"]
+        S1_2 --> S1_3{"S1.3 — Valid cache?<br/>Development only"}
+        S1_3 -->|Cache hit| S1_3a["S1.3a — Return<br/>cached artifact"]
+        S1_3 -->|Cache miss| S1_4{S1.4 — Document format router}
+        S1_2 -.->|Production target| S1_4
+        S1_4 -->|PDF| S1_5["S1.5 — Docling PDF<br/>OCR + heading inference"]
+        S1_4 -->|HTML| S1_6[S1.6 — Docling HTML]
+        S1_4 -->|Gzip HTML| S1_7[S1.7 — Decompress temporarily]
+        S1_7 --> S1_6
+        S1_5 --> S1_8[S1.8 — Canonical DoclingDocument]
+        S1_6 --> S1_8
+        S1_8 --> S1_9["S1.9 — Persist<br/>Docling JSON + Markdown"]
+        S1_9 -->|Hierarchy on: default| S1_10[S1.10 — Hierarchy sidecar]
+        S1_9 -->|Hierarchy off| S1_11
+        S1_10 --> S1_11["S1.11 — Finalize manifest<br/>Return conversion artifact"]
     end
 
-    subgraph B_GROUP["B — Topic-map construction and evidence retrieval"]
+    subgraph S2_GROUP["Stage 2 (S2) — Chunking, topic indexing and retrieval"]
         direction TB
-        B1["B1 — Page-first chunks<br/>Preserve source IDs"]
-        B2["B2 — LLM classification<br/>Evidence + canonical table context"]
-        B3[B3 — Topic-to-passage map]
-        B4[B4 — Retrieve approved topics]
-        B5["B5 — Package evidence<br/>Original text + provenance"]
-        B1 --> B2
-        B2 --> B3
-        B3 --> B4
-        B4 --> B5
+        S2_1["S2.1 — Page-first chunks<br/>Preserve source IDs"]
+        S2_2["S2.2 — LLM classification<br/>Evidence + canonical table context"]
+        S2_3[S2.3 — Topic-to-passage map]
+        S2_4[S2.4 — Retrieve approved topics]
+        S2_5["S2.5 — Package evidence<br/>Original text + provenance"]
+        S2_1 --> S2_2
+        S2_2 --> S2_3
+        S2_3 --> S2_4
+        S2_4 --> S2_5
     end
 
-    subgraph C_GROUP["C — Shared LLM interface logistics — cross-cutting"]
+    subgraph S3_GROUP["Stage 3 (S3) — Contract definitions index and bounded lookup"]
         direction TB
-        C1[C1 — Model defaults]
-        C2[C2 — Call-time overrides]
-        C3[C3 — OpenCode model router]
-        C4[C4 — Responses API adapter]
-        C5[C5 — Chat Completions API adapter]
-        C6[C6 — Qwen Messages API adapter]
-        C1 --> C3
-        C2 --> C3
-        C3 --> C4
-        C3 --> C5
-        C3 --> C6
+        S3_1["S3.1 — Identify defined terms<br/>DeepSeek V4.1 Flash · strict JSON"]
+        S3_2["S3.2 — Validate + save index<br/>Original S2.5 wording + provenance"]
+        S3_3["S3.3 — Match relevant definitions<br/>Boundary match + 1-hop cross-refs"]
+        S3_4["S3.4 — Bounded on-demand lookup<br/>Original text or explicit not_found"]
+        S3_1 --> S3_2
+        S3_2 --> S3_3
+        S3_2 --> S3_4
     end
 
-    subgraph E_GROUP["E — Contract definitions index and bounded lookup"]
+    subgraph S4_GROUP["Stage 4 (S4) — Orchestrated 4-specialist credit-term extraction"]
         direction TB
-        E1["E1 — Identify defined terms<br/>DeepSeek V4.1 Flash · strict JSON"]
-        E1_1["E1.1 — Validate + save index<br/>Original B5 wording + provenance"]
-        E2["E2 — Match relevant definitions<br/>Boundary match + 1-hop cross-refs"]
-        E3["E3 — Bounded on-demand lookup<br/>Original text or explicit not_found"]
-        E1 --> E1_1
-        E1_1 --> E2
-        E1_1 --> E3
+        S4_1["S4.1 — Orchestrator<br/>Validate job · core first · parallel secondary"]
+        S4_2["S4.2 — Four bounded specialists<br/>Core · Maturity/Repay · Covenants · Security/Defaults"]
+        S4_3["S4.3 — Validate<br/>Citations · IDs · cross-refs · Decimal rates"]
+        S4_4["S4.4 — Persist result<br/>Return complete document JSON"]
+        S4_1 --> S4_2
+        S4_2 --> S4_3
+        S4_3 --> S4_4
     end
 
-    subgraph D_GROUP["D — Orchestrated 4-specialist credit-term extraction"]
+    subgraph LLM_GROUP["Shared (LLM) — Cross-cutting LLM Gateway"]
         direction TB
-        D1["D1 — Orchestrator<br/>Validate job · core first · parallel secondary"]
-        D2["D2 — Four bounded specialists<br/>Core · Maturity/Repay · Covenants · Security/Defaults"]
-        D3["D3 — Validate<br/>Citations · IDs · cross-refs · Decimal rates"]
-        D4["D4 — Persist result<br/>Return complete document JSON"]
-        D1 --> D2
-        D2 --> D3
-        D3 --> D4
+        LLM_1[LLM.1 — Model defaults]
+        LLM_2[LLM.2 — Call-time overrides]
+        LLM_3[LLM.3 — Provider & model router]
+        LLM_4[LLM.4 — Responses API adapter]
+        LLM_5[LLM.5 — Chat Completions API adapter]
+        LLM_6[LLM.6 — Qwen Messages API adapter]
+        LLM_1 --> LLM_3
+        LLM_2 --> LLM_3
+        LLM_3 --> LLM_4
+        LLM_3 --> LLM_5
+        LLM_3 --> LLM_6
     end
 
-    A11 --> B1
-    A11 -->|Hash-bound table context| B2
-    A11 -->|Same canonical input for validation| B3
-    A3_1 -->|Cached artifact: dev only| B1
-    B3 -->|Composed runner: topic map ready| D1
-    B5 -->|contract_definitions| E1
-    B5 -->|Substantive clauses| E2
-    E2 -->|Relevant definitions + catalog| D2
-    D2 -->|Bounded need_definitions| E3
-    E3 -->|Original definitions or not_found| D2
-    D2 -->|Approved topic IDs| B4
-    B5 -->|Evidence packet| D2
+    S1_11 --> S2_1
+    S1_11 -->|Hash-bound table context| S2_2
+    S1_11 -->|Same canonical input for validation| S2_3
+    S1_3a -->|Cached artifact: dev only| S2_1
+    S2_3 -->|Composed runner: topic map ready| S4_1
+    S2_5 -->|contract_definitions| S3_1
+    S2_5 -->|Substantive clauses| S3_3
+    S3_3 -->|Relevant definitions + catalog| S4_2
+    S4_2 -->|Bounded need_definitions| S3_4
+    S3_4 -->|Original definitions or not_found| S4_2
+    S4_2 -->|Approved topic IDs| S2_4
+    S2_5 -->|Evidence packet| S4_2
 
     classDef implemented fill:#e8f5e9,stroke:#2e7d32,stroke-width:2px,color:#1f2937;
     classDef pending fill:#f3f4f6,stroke:#6b7280,stroke-width:2px,stroke-dasharray:6 4,color:#1f2937;
@@ -636,22 +660,21 @@ flowchart TD
     classDef cognitiveImplemented fill:#ede9fe,stroke:#7c3aed,stroke-width:2px,color:#1f2937;
     classDef cognitivePending fill:#ede9fe,stroke:#7c3aed,stroke-width:2px,stroke-dasharray:6 4,color:#1f2937;
 
-    class A1,A2,A3,A3_1,A4,A5,A6,A7,A8,A9,A10,A11 implemented;
-    class B1,B3,B4,B5,C1,C2,C3,C4,C5,C6,E1_1,E2,E3 implemented;
-    class B2,E1 cognitiveImplemented;
-    class D1,D3,D4 implemented;
-    class D2 cognitiveImplemented;
+    class S1_1,S1_2,S1_3,S1_3a,S1_4,S1_5,S1_6,S1_7,S1_8,S1_9,S1_10,S1_11 implemented;
+    class S2_1,S2_3,S2_4,S2_5,S3_2,S3_3,S3_4,S4_1,S4_3,S4_4,LLM_1,LLM_2,LLM_3,LLM_4,LLM_5,LLM_6 implemented;
+    class S2_2,S3_1,S4_2 cognitiveImplemented;
 ```
 
-The development cache shortcut returns through A3.1 only when all mode-required
-files and their recorded identities validate, then hands that artifact to B1.
-This A3.1-to-B1 shortcut is development-only; the target production route still
-bypasses the cache through A4 and reaches B1 through A11.
-On a cache miss, A9 writes canonical
-JSON and Markdown, optionally A10 builds the sidecar, and A11 writes the
+The development cache shortcut returns through `S1.3a` only when all
+mode-required files and their recorded identities validate, then hands that
+artifact to `S2.1`. This `S1.3a`-to-`S2.1` shortcut is development-only; the
+target production route still bypasses the cache through `S1.4` and reaches
+`S2.1` through `S1.11`. On a cache miss, `S1.9` writes canonical JSON and
+Markdown, optionally `S1.10` builds the sidecar, and `S1.11` writes the
 completed manifest last before returning the enriched artifact.
 
-B1 runs separately through `build_chunks()`. It reuses a validated Stage B
+`S2.1` runs separately through `build_chunks()`. It reuses a validated Stage 2
 artifact when possible; otherwise it deterministically rebuilds
-`document.chunks.json` from canonical JSON and optional hierarchy. B1 is the solid
-handoff from completed conversion into implemented B2/B3 topic mapping.
+`document.chunks.json` from canonical JSON and optional hierarchy. `S2.1` is the
+solid handoff from completed conversion into implemented `S2.2`/`S2.3` topic
+mapping.

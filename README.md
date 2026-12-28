@@ -6,45 +6,49 @@ maturity and extension provisions, covenants, repayment terms, call protection,
 and other material agreement terms.
 
 The project implements the full staged architecture: local Docling conversion
-(Stage A), page-first chunking and LLM topic classification/retrieval (Stage B),
-contract definitions indexing and bounded lookup (Stage E), and 4-specialist
-evidence-backed credit-term extraction (Stage D) covering parties, corporate
-relationships, facility amounts/commitments, interest/fees, maturity/extension,
-repayment/amortization, call protection, covenants, guarantees/security, and
-defaults/remedies. Legal accuracy still requires human-reviewed extraction
-evaluations; the legacy `extract_parties()` scaffold intentionally returns
-`not_implemented`.
+(**Stage 1**, `S1.1`–`S1.11`), page-first chunking and LLM topic
+classification/retrieval (**Stage 2**, `S2.1`–`S2.5`), contract definitions
+indexing and bounded lookup (**Stage 3**, `S3.1`–`S3.4`), and 4-specialist
+evidence-backed credit-term extraction (**Stage 4**, `S4.1`–`S4.4`) covering
+parties, corporate relationships, facility amounts/commitments, interest/fees,
+maturity/extension, repayment/amortization, call protection, covenants,
+guarantees/security, and defaults/remedies. Legal accuracy still requires
+human-reviewed extraction evaluations; the legacy `extract_parties()` scaffold
+intentionally returns `not_implemented`.
 
 ## Pipeline at a glance
 
 ```mermaid
 flowchart TD
-    Input["Credit agreement"] --> A["A · Read and prepare the agreement"]
-    A --> B["B · Organize clauses by topic"]
-    B --> E["E · Index & match agreement definitions"]
-    E --> D["D · Extract & validate all term families (4 specialists)"]
-    B --> D
-    D --> Output["Cited structured JSON"]
+    Input["Credit agreement"] --> S1["Stage 1 (S1) · Convert & parse"]
+    S1 --> S2["Stage 2 (S2) · Chunk, classify & retrieve"]
+    S2 --> S3["Stage 3 (S3) · Index & match definitions"]
+    S3 --> S4["Stage 4 (S4) · Extract & validate (4 specialists)"]
+    S2 --> S4
+    S4 --> Output["Cited structured JSON"]
 
     classDef implemented fill:#e8f5e9,stroke:#388e3c,color:#16351b;
     classDef cognitive fill:#ede9fe,stroke:#7c3aed,color:#352060;
-    class Input,A,Output implemented;
-    class B,E,D cognitive;
+    class Input,S1,Output implemented;
+    class S2,S3,S4 cognitive;
 ```
 
-Solid lines show implemented flow; purple stages contain LLM calls using the
-shared **Stage C** OpenCode interface (`deepseek-v4.1-flash` for B2/E1 and
-`deepseek-v4-pro` for Stage D by default). Every stage records traces; debug mode
-saves inputs and outputs. See the [detailed pipeline](docs/conversion_pipeline.md)
-for individual steps.
+Solid lines show implemented flow; purple stages contain LLM calls routed
+through the shared **`LLM`** Gateway (`deepseek-v4.1-flash` for `S2.2`/`S3.1`
+and `deepseek-v4-pro` for `S4.2` by default). Every stage records traces; debug
+mode saves inputs and outputs. Legacy lettered stage IDs (`A`→`S1`, `B`→`S2`,
+`E`→`S3`, `D`→`S4`, `C`→`LLM`) remain 100% supported by the reviewer, workbench,
+and on-disk cache layout (`tmp/converted/`, `tmp/stage_b/`, `tmp/stage_d/`). See
+the [detailed pipeline](docs/conversion_pipeline.md) for individual steps and
+the full legacy crosswalk.
 
-### Contract definitions (Stage E: E1–E3)
+### Contract definitions (Stage 3: `S3.1`–`S3.4`)
 
-Implemented in `definitions.py` and wired into Stage D by default (`use_definitions=True`):
-`E1` indexes defined terms from `contract_definitions` passages once per document
-(batched, checkpointed, cached), `E1.1` validates citations and attaches original
-B5 wording, `E2` deterministically matches relevant definitions (+ 1-hop
-cross-references) to each specialist's clauses, and `E3` supports bounded
+Implemented in `definitions.py` and wired into Stage 4 by default (`use_definitions=True`):
+`S3.1` indexes defined terms from `contract_definitions` passages once per document
+(batched, checkpointed, cached), `S3.2` validates citations and attaches original
+`S2.5` wording, `S3.3` deterministically matches relevant definitions (+ 1-hop
+cross-references) to each specialist's clauses, and `S3.4` supports bounded
 on-demand lookups while flagging missing definitions (`not_found`) rather than
 guessing their meaning.
 
@@ -52,23 +56,24 @@ guessing their meaning.
 
 | Area | Status |
 | --- | --- |
-| PDF, HTML, and HTM intake + RapidOCR + gzip SEC HTML | Implemented and tested (`A1–A9`) |
-| Docling PDF heading-hierarchy inference + optional A10 sidecar | Implemented and tested (`A5`, `A10`, `A11`) |
-| Page-first provenance-preserving chunks | Implemented and tested (`B1`) |
-| LLM passage classification, topic map, retrieval & evidence packaging | Implemented and tested (`B2–B5`; `deepseek-v4.1-flash`, strict JSON Schema, retry feedback) |
-| Contract definitions index, matching & bounded lookup | Implemented and tested (`E1`, `E1.1`, `E2`, `E3`) |
-| Shared OpenCode LLM interface | Implemented and tested (`Stage C`; protocol-aware `/inference/openai/v1` & `/anthropic/v1`, strict `json_schema`, `300s`/`32768` defaults) |
-| Full 4-specialist credit-term extraction | Implemented and tested (`D1–D4`: `core_terms`, `maturity_repayment`, `covenants`, `security_defaults`) |
+| PDF, HTML, and HTM intake + RapidOCR + gzip SEC HTML | Implemented and tested (`S1.1`–`S1.9`) |
+| Docling PDF heading-hierarchy inference + optional hierarchy sidecar | Implemented and tested (`S1.5`, `S1.10`, `S1.11`) |
+| Page-first provenance-preserving chunks | Implemented and tested (`S2.1`) |
+| LLM passage classification, topic map, retrieval & evidence packaging | Implemented and tested (`S2.2`–`S2.5`; `deepseek-v4.1-flash`, strict JSON Schema, retry feedback) |
+| Contract definitions index, matching & bounded lookup | Implemented and tested (`S3.1`–`S3.4`) |
+| Full 4-specialist credit-term extraction & validation | Implemented and tested (`S4.1`–`S4.4`: `core_terms`, `maturity_repayment`, `covenants`, `security_defaults`) |
+| Shared OpenCode LLM Gateway | Implemented and tested (`LLM`; protocol-aware `/inference/openai/v1` & `/anthropic/v1`, strict `json_schema`, `300s`/`32768` defaults) |
 | CLI (`credit-extract`), local workbench (`:60900`), reviewer & annotation UIs | Implemented and tested |
-| Automated offline provisional field-level scorer | Implemented and tested (`evaluations/extraction_scorer.py`) |
+| Automated offline provisional field-level scorer (v1 + v2) | Implemented and tested (`evaluations/extraction_scorer.py`) |
 
 The authoritative numbered architecture, Mermaid diagram, and implementation
 status live in [`docs/conversion_pipeline.md`](docs/conversion_pipeline.md).
 Tracked work and verification evidence live in [`docs/build_backlog.md`](docs/build_backlog.md).
-The latest full-architecture DeepSeek evaluation is recorded in
-[`docs/evaluations/2026-12-16-golden-full-architecture.md`](docs/evaluations/2026-12-16-golden-full-architecture.md)
-(3/8 completed full A→B→E→D with 33/33 = 100.0% provisional strict match before
-OpenCode HTTP 402; all B2/E1 checkpoints preserved for resumption).
+The latest full-architecture evaluations are recorded in
+[`docs/evaluations/2026-12-19-golden-full-architecture-8of8.md`](docs/evaluations/2026-12-19-golden-full-architecture-8of8.md)
+(8/8 golden completion) and
+[`docs/evaluations/2026-12-20-precision-fixes-and-heldout-battletest.md`](docs/evaluations/2026-12-20-precision-fixes-and-heldout-battletest.md)
+(4 precision fixes + cold held-out battle test).
 
 ## CLI usage
 
