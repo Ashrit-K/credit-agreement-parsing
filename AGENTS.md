@@ -164,7 +164,8 @@ defaults, and dated `2026-12-16` DeepSeek V4.1 Flash / V4 Pro catalog pricing.
 
 Stage E (`definitions.py`: `E1`, `E1.1`, `E2`, `E3`) is implemented: `E1` indexes
 defined terms from `contract_definitions` passages once per document (`deepseek-v4.1-flash`,
-checkpointed/cached, zero-LLM fast path when empty), `E1.1` validates citations and
+checkpointed/cached, zero-LLM fast path when empty, with adaptive timeout splitting
+into deterministic `-s1`/`-s2` checkpoints and single-group effort step-down), `E1.1` validates citations and
 attaches original B5 wording, `E2` matches relevant definitions (+ 1-hop cross-refs)
 to each specialist's clauses, and `E3` supports bounded on-demand lookup with explicit
 `not_found` flagging.
@@ -176,16 +177,23 @@ Stage D's fixed Python orchestrator is implemented through
 `maturity_repayment` (maturity/extension, repayment/amortization, call protection),
 `covenants` (financial, affirmative, negative, reporting), and `security_defaults`
 (guarantees/collateral, events of default/remedies) run in parallel with cross-referenced
-party/facility IDs, Stage E definitions, and strict D3 validation. Defaults are
-DeepSeek V4 Pro/high; `specialists=(...)` supports targeted subsets.
+party/facility IDs, Stage E definitions, and strict D3 validation. Validated per-specialist
+outputs persist under `<execution_dir>/specialists/` to support explicit opt-in
+`resume_execution_dir` recovery after partial failures while normal `run_pipeline(..., reuse_cache=True)`
+calls still run fresh Stage 4 extraction. Defaults are DeepSeek V4 Pro/high; `specialists=(...)`
+supports targeted subsets.
 
-The latest full-architecture evaluation is recorded in
-`docs/evaluations/2026-12-16-golden-full-architecture.md` (scored offline by
-`evaluations/extraction_scorer.py`): 3/8 golden documents (`011`, `057`, `010`)
-completed A→B→E→4-specialist D with 33/33 (100.0%) strict provisional agreement
-(`011`: 14/14, `057`: 8/8, `010`: 11/11) and 61–680 E1 definitions indexed before
-OpenCode returned HTTP 402 (balance exhausted) on `008`; all B2/E1 checkpoints
-(including `012`'s 213 E1 definitions) are preserved for resumption.
+The latest live OpenRouter validation of the compacted pipeline (`s2.2-compact-v1`,
+`s3.1-compact-v1`, `s4.2-compact-v2`) and flat 9-topic `credit-topics-v3` taxonomy
+is recorded in `docs/evaluations/2026-12-28-openrouter-compaction-and-v3-eval.md`:
+4/4 golden documents (`011`, `010`, `057`, `012`) completed under `sys.addaudithook`
+isolation for \$2.22660 total cumulative billed USD (vs. \$3.00 cap; -65.5% vs. Dec 19
+OpenCode cumulative, -59.9% input tokens, `057` Form 8-K indenture bleed 41→0, `010` 22/22,
+`057` 19/19, 1,134/1,134 citations resolved, 0 leaked hidden reasoning keys).
+Earlier evaluations are preserved in
+`docs/evaluations/2026-12-20-precision-fixes-and-heldout-battletest.md`,
+`docs/evaluations/2026-12-19-golden-full-architecture-8of8.md`, and
+`docs/evaluations/2026-12-16-golden-full-architecture.md`.
 
 The earlier eight-source end-to-end evaluation is preserved in
 `docs/evaluations/2026-10-06-golden-end-to-end.md`.
@@ -241,7 +249,10 @@ open `http://127.0.0.1:60900`.
 Only registered corpus PDFs are accepted. One background document job and an
 exclusive controller lock prevent competing execution/restart recovery.
 Launch requires a same-origin token-bearing POST; selection/polling never starts
-work. UI defaults are `S2.2` Flash/medium, `S4.2` Pro/high, `S1.10`/debug on.
+work. UI defaults are `S2.2` Flash/medium, `S4.2` Pro/high, `S1.10`/debug on,
+plus selectable `provider` (`opencode` | `openrouter`, defaulting to `LLM_PROVIDER`)
+with preset canonical models or custom OpenRouter `vendor/model` slugs and
+`gateway`/`upstream_provider`/reported-vs-estimated cost surfacing.
 The general `LLM` Gateway configuration is unchanged. Source files and human
 labels remain untouched.
 Actual `S1.1`–`S1.11` boundaries (and legacy `A1`–`A11`), including

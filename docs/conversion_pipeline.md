@@ -512,8 +512,8 @@ debug-off runs still show real events. The source PDF and verified citations are
 available alongside readable artifacts. B2 batch counts preserve concurrent
 attempt identities, not invented completion percentages.
 
-UI defaults: `S2.2` DeepSeek V4.1 Flash/medium, `S4.2` DeepSeek V4 Pro/high, `S1.10`/debug on.
-`S4.2` runs the 4 bounded extraction specialists (`core_terms` first, then secondary specialists in parallel). Controls override `S2.2` and `S4.2` independently.
+UI defaults: `S2.2` DeepSeek V4.1 Flash/medium, `S4.2` DeepSeek V4 Pro/high, `S1.10`/debug on, and selectable `LLM` provider (`opencode` | `openrouter`, defaulting to `LLM_PROVIDER`) with preset canonical models or custom OpenRouter `vendor/model` slugs.
+`S4.2` runs the 4 bounded extraction specialists (`core_terms` first, then secondary specialists in parallel) with per-specialist checkpoint persistence for explicit opt-in resumption (`resume_execution_dir`), while normal `run_pipeline(..., reuse_cache=True)` calls always run fresh Stage 4 extraction. Controls override `S2.2` and `S4.2` independently, and metrics/exchanges surface `gateway`, `upstream_provider`, `provider_model`, and reported vs. estimated USD costs.
 Only a deliberate launch spends API tokens; polling and history inspection are read-only.
 
 ```mermaid
@@ -552,13 +552,13 @@ default, `b2-passage-classification-v3`, `s2.2-compact-v1` lossless wire
 compaction with system-embedded flat 9-topic `credit-topics-v3`
 `TOPIC_DEFINITIONS`, strict `json_schema`, validation-feedback retry). Stage 3 (`S3.1`–`S3.4`) is implemented and tested:
 `S3.1` is solid purple (batched LLM defined-term indexing using
-`deepseek-v4.1-flash`), while `S3.2`, `S3.3`, and `S3.4` are solid green
+`deepseek-v4.1-flash`, `e1-definitions-index-v2` / `s3.1-compact-v1`, with adaptive timeout splitting into deterministic `-s1`/`-s2` checkpoints and single-group effort step-down), while `S3.2`, `S3.3`, and `S3.4` are solid green
 deterministic validation, matching, and bounded on-demand lookup. Full
 4-specialist Stage 4 (`S4.1`–`S4.4`: `core_terms`, `maturity_repayment`,
 `covenants`, `security_defaults`) is implemented and tested; `S4.2` is solid
-purple (`deepseek-v4-pro`/high default) and `S4.1`/`S4.3`/`S4.4` are solid
+purple (`deepseek-v4-pro`/high default, `s4.2-compact-v2`, per-specialist persistence with explicit opt-in `resume_execution_dir`) and `S4.1`/`S4.3`/`S4.4` are solid
 green. Shared `LLM.1`–`LLM.6` transport is implemented with selectable gateway backends
-(`LLM_PROVIDER=opencode` default or `openrouter`, plus CLI `--provider`):
+(`LLM_PROVIDER=opencode` default or `openrouter`, plus CLI `--provider` and Workbench provider controls):
 protocol-aware OpenCode inference URLs (`https://opencode.ai/inference/openai/v1`
 and `/anthropic/v1`, `2026-12-16` dated DeepSeek catalog pricing) and OpenRouter
 Chat Completions (`https://openrouter.ai/api/v1/chat/completions`, canonical
@@ -567,8 +567,9 @@ FP8+ quantization floor for DeepSeek models, `reasoning.exclude: true`, and exac
 reported `usage.cost`), strict `json_schema` enforcement (wire `pattern`-stripping
 with full Python Pydantic checks), and `300s`/`32768` defaults. CLI entry point:
 `uv run credit-extract` or `uv run python -m credit_agreement_extractor`. See the
-[2026-12-19 8/8 full-architecture evaluation](evaluations/2026-12-19-golden-full-architecture-8of8.md)
-and [2026-12-20 precision fixes & held-out battle test](evaluations/2026-12-20-precision-fixes-and-heldout-battletest.md).
+[2026-12-19 8/8 full-architecture evaluation](evaluations/2026-12-19-golden-full-architecture-8of8.md),
+[2026-12-20 precision fixes & held-out battle test](evaluations/2026-12-20-precision-fixes-and-heldout-battletest.md),
+and [2026-12-28 OpenRouter compaction & v3 evaluation](evaluations/2026-12-28-openrouter-compaction-and-v3-eval.md).
 
 ```mermaid
 flowchart TD
