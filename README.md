@@ -59,32 +59,35 @@ guessing their meaning.
 | PDF, HTML, and HTM intake + RapidOCR + gzip SEC HTML | Implemented and tested (`S1.1`–`S1.9`) |
 | Docling PDF heading-hierarchy inference + optional hierarchy sidecar | Implemented and tested (`S1.5`, `S1.10`, `S1.11`) |
 | Page-first provenance-preserving chunks | Implemented and tested (`S2.1`) |
-| LLM passage classification, topic map, retrieval & evidence packaging | Implemented and tested (`S2.2`–`S2.5`; `deepseek-v4.1-flash`, strict JSON Schema, retry feedback) |
-| Contract definitions index, matching & bounded lookup | Implemented and tested (`S3.1`–`S3.4`) |
-| Full 4-specialist credit-term extraction & validation | Implemented and tested (`S4.1`–`S4.4`: `core_terms`, `maturity_repayment`, `covenants`, `security_defaults`) |
-| Shared OpenCode LLM Gateway | Implemented and tested (`LLM`; protocol-aware `/inference/openai/v1` & `/anthropic/v1`, strict `json_schema`, `300s`/`32768` defaults) |
-| CLI (`credit-extract`), local workbench (`:60900`), reviewer & annotation UIs | Implemented and tested |
+| LLM passage classification, topic map, retrieval & evidence packaging | Implemented and tested (`S2.2`–`S2.5`; flat 9-topic `credit-topics-v3`, `s2.2-compact-v1`, `deepseek-v4.1-flash`, strict JSON Schema, retry feedback) |
+| Contract definitions index, matching & bounded lookup | Implemented and tested (`S3.1`–`S3.4`; `s3.1-compact-v1` + adaptive timeout splitting/effort step-down) |
+| Full 4-specialist credit-term extraction & validation | Implemented and tested (`S4.1`–`S4.4`: `core_terms`, `maturity_repayment`, `covenants`, `security_defaults`; `s4.2-compact-v2`, per-specialist persistence & explicit opt-in `resume_execution_dir`) |
+| Shared LLM Gateway (OpenCode + OpenRouter) | Implemented and tested (`LLM`; selectable `LLM_PROVIDER=opencode` default or `openrouter`, canonical + custom `vendor/model` slugs, FP8+ DeepSeek routing, strict `json_schema`, reported `usage.cost`, hidden reasoning redaction) |
+| CLI (`credit-extract`), local workbench (`:60900`), reviewer & annotation UIs | Implemented and tested (including Workbench OpenRouter provider/slug controls & reported-cost telemetry) |
 | Automated offline provisional field-level scorer (v1 + v2) | Implemented and tested (`evaluations/extraction_scorer.py`) |
 
 The authoritative numbered architecture, Mermaid diagram, and implementation
 status live in [`docs/conversion_pipeline.md`](docs/conversion_pipeline.md).
 Tracked work and verification evidence live in [`docs/build_backlog.md`](docs/build_backlog.md).
 The latest full-architecture evaluations are recorded in
-[`docs/evaluations/2026-12-19-golden-full-architecture-8of8.md`](docs/evaluations/2026-12-19-golden-full-architecture-8of8.md)
-(8/8 golden completion) and
+[`docs/evaluations/2026-12-28-openrouter-compaction-and-v3-eval.md`](docs/evaluations/2026-12-28-openrouter-compaction-and-v3-eval.md)
+(OpenRouter compaction + `credit-topics-v3` validation),
 [`docs/evaluations/2026-12-20-precision-fixes-and-heldout-battletest.md`](docs/evaluations/2026-12-20-precision-fixes-and-heldout-battletest.md)
-(4 precision fixes + cold held-out battle test).
+(4 precision fixes + cold held-out battle test), and
+[`docs/evaluations/2026-12-19-golden-full-architecture-8of8.md`](docs/evaluations/2026-12-19-golden-full-architecture-8of8.md)
+(8/8 golden completion).
 
 ## CLI usage
 
 ```bash
 uv run credit-extract raw_documents/pdf/011_credit_agreement.pdf -o out/011.json --summary
-# Or invoke as a module:
+# Or invoke as a module (with optional --provider openrouter):
 uv run python -m credit_agreement_extractor raw_documents/pdf/011_credit_agreement.pdf \
+  --provider openrouter \
   --specialists core_terms,maturity_repayment,covenants,security_defaults --debug
 ```
 
-Supports `--model`, `--reasoning-effort`, `--classification-model`, `--classification-effort`,
+Supports `--provider`, `--model`, `--reasoning-effort`, `--classification-model`, `--classification-effort`,
 `--specialists`, `--no-hierarchy`, `--no-definitions`, `--fresh`, `--debug`, `--run-id`,
 `--trace-root`, `--generated-root`, `-o/--output`, and `--summary`.
 
@@ -173,14 +176,17 @@ uv run --no-sync python -m credit_agreement_extractor.workbench --port 60900
 ```
 
 Open [the local workbench](http://127.0.0.1:60900). Select a preserved corpus PDF,
-then explicitly press **Run pipeline · uses API**. An OpenCode key must already
-be configured in the ignored `.env`; starting a run can incur model charges.
-Selecting a saved run, refreshing or inspecting artifacts never calls a model.
+then explicitly press **Run pipeline · uses API**. An OpenCode or OpenRouter key
+must already be configured in the ignored `.env`; starting a run can incur model
+charges. Selecting a saved run, refreshing or inspecting artifacts never calls a model.
 
-- One document job at a time, with B2's existing batch concurrency of five.
-- Independent controls: B2 DeepSeek V4 Flash/medium; D2 DeepSeek V4 Pro/high.
-  D2 makes one combined extraction call, with at most two sequential attempts.
-  Python Stage D APIs also default to Pro/high; general Stage C defaults are unchanged.
+- One document job at a time, with `S2.2`'s existing batch concurrency of five.
+- Selectable `LLM` provider (`opencode` | `openrouter`, defaulting to `LLM_PROVIDER`)
+  with independent `S2.2` (`deepseek-v4.1-flash`/medium) and `S4.2` (`deepseek-v4-pro`/high)
+  preset canonical models or custom OpenRouter `vendor/model` slugs. `S4.2` runs all
+  four bounded specialists (`core_terms` first, then `maturity_repayment`, `covenants`,
+  and `security_defaults` in parallel), and exchange details + summary metrics surface
+  `gateway`, `upstream_provider`, `provider_model`, and reported vs. estimated USD cost.
 - A10 and debug captures default on. Basic events persist with debug off, but
   uncaptured intermediate contents are explicitly unavailable.
 - **Reuse cache** defaults on for A/B artifacts and B2 checkpoints. Uncheck it
@@ -335,10 +341,18 @@ cp .env.example .env
 ```
 
 ```dotenv
+# Gateway selection: opencode (default) or openrouter
+LLM_PROVIDER=opencode
+
 OPENCODE_API_KEY=your-key-here
 OPENCODE_MODEL=gpt-5.6-luna
 OPENCODE_BASE_URL=https://opencode.ai/zen/v1
 OPENCODE_API_STYLE=responses
+
+# Optional OpenRouter settings (see .env.example for full routing options)
+# OPENROUTER_API_KEY=your-openrouter-key-here
+# OPENROUTER_SORT=price
+# OPENROUTER_PROVIDER_IGNORE=
 ```
 
 The `.env` file is ignored by Git. Never commit API keys or other credentials.
